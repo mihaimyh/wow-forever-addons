@@ -2,6 +2,11 @@
 
 All notable changes to **LevelPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [1.5.3] - 2026-11-29
+
+### Fixed
+- **Stuck secure action highlight square**: hid `LevelPulseActionButton` (`clickBtn`) and unregistered its `[combat] hide; show` state driver whenever the action tray collapses to the compact pill or the HUD hides, preventing a stuck `ButtonHilight-Square` frame from lingering below the HUD after clicking an item/buff.
+
 ## [1.5.2] - 2026-11-29
 
 ### Added

@@ -980,6 +980,56 @@ Test("14. 0 Food warns even in Inns (click opens Food Guide), and clicking Ready
 	AssertEq(uiOut.clickBtn:GetAttribute("macrotext1"), "/sit", "Campfire nearby binds /sit macro")
 end)
 
+Test("15. Secure clickBtn and visibility state driver hide cleanly when action tray collapses or HUD hides", function()
+	local driverCalls = {}
+	local c = CreateEnv({
+		playerLevel = 28,
+		bagItems = {
+			[0] = {
+				[1] = { itemID = 12210, name = "Roast Raptor", minLevel = 25, itemLevel = 35, sellPrice = 50, count = 5,
+					tooltip = { "Well Fed: +5% experience" } },
+				[2] = { itemID = 211527, name = "Cozy Sleeping Bag", minLevel = 14, itemLevel = 20, sellPrice = 0, count = 1 },
+			},
+		},
+	})
+	c.env.RegisterStateDriver = function(frame, attr, state)
+		driverCalls[#driverCalls + 1] = { op = "register", frame = frame, attr = attr, state = state }
+	end
+	c.env.UnregisterStateDriver = function(frame, attr)
+		driverCalls[#driverCalls + 1] = { op = "unregister", frame = frame, attr = attr }
+	end
+
+	local ui = c.ns:GetModule("UI")
+	AssertEq(ui.clickBtn:IsShown(), true, "clickBtn is shown when an actionable buff is prompted")
+	AssertEq(ui.clickBtn:IsMouseEnabled(), true, "clickBtn accepts mouse clicks when active")
+	AssertEq(ui.clickBtnDriverActive, true, "Visibility state driver is active while button is shown")
+
+	-- All buffs become active -> HUD collapses to compact pill -> clickBtn must hide & unregister driver
+	c.SetAuras({
+		{ name = "Well Fed", spellId = 19705, expirationTime = 1900 },
+		{ name = "Cozy Sleeping Bag", spellId = 1283380, expirationTime = 8000, tooltip = { "Increases experience gained by 3%" } },
+		{ name = "Campfire", spellId = 1283392, expirationTime = 8000 },
+	})
+	ui:Refresh()
+	AssertEq(ui.actionTray:IsShown(), false, "Action tray collapses in compact pill mode")
+	AssertEq(ui.clickBtn:IsShown(), false, "clickBtn MUST hide when action tray collapses so highlight cannot linger")
+	AssertEq(ui.clickBtn:IsMouseEnabled(), false, "clickBtn disables mouse when hidden")
+	AssertEq(ui.clickBtnDriverActive, false, "Visibility state driver is unregistered when collapsed")
+	AssertEq(driverCalls[#driverCalls].op, "unregister", "UnregisterStateDriver called on collapse")
+
+	-- Buff expires -> action tray re-expands -> clickBtn shows and re-registers visibility driver
+	c.SetAuras({
+		{ name = "Cozy Sleeping Bag", spellId = 1283380, expirationTime = 8000, tooltip = { "Increases experience gained by 3%" } },
+		{ name = "Campfire", spellId = 1283392, expirationTime = 8000 },
+	})
+	ui:Refresh()
+	AssertEq(ui.clickBtn:IsShown(), true, "clickBtn re-shows when actionable prompt returns")
+	AssertEq(ui.clickBtn:IsMouseEnabled(), true, "clickBtn re-enables mouse when active")
+	AssertEq(ui.clickBtnDriverActive, true, "Visibility state driver re-registers when active")
+	AssertEq(driverCalls[#driverCalls].op, "register", "RegisterStateDriver called when action reappears")
+	AssertEq(driverCalls[#driverCalls].state, "[combat] hide; show", "Visibility driver hides in combat")
+end)
+
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	os.exit(1)

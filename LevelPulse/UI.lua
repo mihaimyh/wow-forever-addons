@@ -998,6 +998,7 @@ function UI:BuildClickButton(frame, iconHolder)
 	btn:RegisterForClicks("AnyDown", "AnyUp")
 	btn:RegisterForDrag("LeftButton")
 	btn:EnableMouse(false)
+	btn:Hide()
 
 	btn:HookScript("OnDragStart", function()
 		if CanDragHUD() then
@@ -1052,9 +1053,7 @@ function UI:BuildClickButton(frame, iconHolder)
 		if GameTooltip then GameTooltip:Hide() end
 	end)
 
-	if RegisterStateDriver then
-		pcall(RegisterStateDriver, btn, "visibility", "[combat] hide; show")
-	end
+	self.clickBtnDriverActive = false
 	self.clickBtn = btn
 	self:AnchorClickButton()
 end
@@ -1103,7 +1102,16 @@ function UI:UpdateSecureAction(action, visible)
 			btn:SetAttribute("spell1", nil)
 			btn:SetAttribute("macrotext1", nil)
 		end
+		if self.clickBtnDriverActive then
+			if UnregisterStateDriver then
+				pcall(UnregisterStateDriver, btn, "visibility")
+			elseif RegisterStateDriver then
+				pcall(RegisterStateDriver, btn, "visibility", "hide")
+			end
+			self.clickBtnDriverActive = false
+		end
 		btn:EnableMouse(false)
+		btn:Hide()
 		return
 	end
 
@@ -1128,6 +1136,11 @@ function UI:UpdateSecureAction(action, visible)
 
 	self.boundAction = action
 	btn:EnableMouse(true)
+	btn:Show()
+	if not self.clickBtnDriverActive and RegisterStateDriver then
+		pcall(RegisterStateDriver, btn, "visibility", "[combat] hide; show")
+		self.clickBtnDriverActive = true
+	end
 	if sig == self.boundSig then return end
 	self.boundSig = sig
 
