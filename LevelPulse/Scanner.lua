@@ -401,10 +401,19 @@ function Scanner:ClassifyItem(bag, slot, itemID, fallbackIcon)
 			itemName = name
 			itemLevel = (ns.IsReadable(ilvl) and type(ilvl) == "number") and ilvl or 1
 			itemMinLevel = (ns.IsReadable(minLvl) and type(minLvl) == "number") and minLvl or 0
-			itemTexture = (ns.IsReadable(tex) and tex) or fallbackIcon
+			itemTexture = (ns.IsReadable(tex) and tex) or nil
 			sellPrice = (ns.IsReadable(price) and type(price) == "number") and price or 0
 			classID = (ns.IsReadable(clsID) and type(clsID) == "number") and clsID or nil
 		end
+	end
+	if not itemTexture and C_Item and C_Item.GetItemIconByID then
+		local okIc, ic = pcall(C_Item.GetItemIconByID, itemID)
+		if okIc and ns.IsReadable(ic) and ic ~= 0 then
+			itemTexture = ic
+		end
+	end
+	if not itemTexture then
+		itemTexture = fallbackIcon
 	end
 
 	-- Item data not loaded from client cache yet: wait for next scan without poisoning cache.

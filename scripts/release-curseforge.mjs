@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Cross-shell (PowerShell + Git Bash) local CurseForge release script for RetPulse.
+ * Cross-shell (PowerShell + Git Bash) local CurseForge release script for WoW: Forever addons.
  *
  * Usage:
- *   node scripts/release-curseforge.mjs [--dry-run] [--skip-tests] [--release-type release|beta|alpha] [--changelog "..."]
+ *   node scripts/release-curseforge.mjs [--addon RetPulse|LevelPulse] [--dry-run] [--skip-tests] [--release-type release|beta|alpha] [--changelog "..."]
  *
  * Reads CF_API_KEY from environment or gitignored `.env.local` in the repo root.
  */
@@ -16,13 +16,11 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
-const ADDON_NAME = "RetPulse";
-const ADDON_DIR = path.join(REPO_ROOT, ADDON_NAME);
-const TOC_PATH = path.join(ADDON_DIR, `${ADDON_NAME}.toc`);
 const DIST_DIR = path.join(REPO_ROOT, "dist");
 
 function parseArgs(argv) {
 	const opts = {
+		addon: "RetPulse",
 		dryRun: false,
 		skipTests: false,
 		releaseType: "release",
@@ -30,13 +28,14 @@ function parseArgs(argv) {
 	};
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
-		if (a === "--dry-run") opts.dryRun = true;
+		if (a === "--addon" && argv[i + 1]) opts.addon = argv[++i];
+		else if (a === "--dry-run") opts.dryRun = true;
 		else if (a === "--skip-tests") opts.skipTests = true;
 		else if (a === "--release-type" && argv[i + 1]) opts.releaseType = argv[++i];
 		else if (a === "--changelog" && argv[i + 1]) opts.changelog = argv[++i];
 		else if (a === "-h" || a === "--help") {
 			console.log(
-				"Usage: node scripts/release-curseforge.mjs [--dry-run] [--skip-tests] [--release-type release|beta|alpha] [--changelog \"...\"]"
+				"Usage: node scripts/release-curseforge.mjs [--addon RetPulse] [--dry-run] [--skip-tests] [--release-type release|beta|alpha] [--changelog \"...\"]"
 			);
 			process.exit(0);
 		}
@@ -82,9 +81,9 @@ function parseToc(tocPath) {
 			files.push(line.replace(/\\/g, "/"));
 		}
 	}
-	if (!meta.Version) throw new Error("Missing ## Version in RetPulse.toc");
-	if (!meta["X-Curse-Project-ID"]) throw new Error("Missing ## X-Curse-Project-ID in RetPulse.toc");
-	if (!meta.Interface) throw new Error("Missing ## Interface in RetPulse.toc");
+	if (!meta.Version) throw new Error(`Missing ## Version in ${path.basename(tocPath)}`);
+	if (!meta["X-Curse-Project-ID"]) throw new Error(`Missing ## X-Curse-Project-ID in ${path.basename(tocPath)}`);
+	if (!meta.Interface) throw new Error(`Missing ## Interface in ${path.basename(tocPath)}`);
 	return { meta, files };
 }
 
@@ -99,16 +98,21 @@ function interfaceToVersionString(iface) {
 	return `${major}.${minor}.${patch}`;
 }
 
-function runTests() {
-	console.log("==> Running RetPulse unit tests...");
+function runTests(addonName, addonDir) {
+	const testFile = path.join(addonDir, "tests", "run_tests.lua");
+	if (!fs.existsSync(testFile)) {
+		console.log(`==> No unit test suite found for ${addonName}; skipping.`);
+		return;
+	}
+	console.log(`==> Running ${addonName} unit tests...`);
 	const isWin = process.platform === "win32";
 	const res = isWin
 		? spawnSync("cmd.exe", ["/d", "/s", "/c", "npx --yes --package=fengari-node-cli fengari tests/run_tests.lua"], {
-				cwd: ADDON_DIR,
+				cwd: addonDir,
 				stdio: "inherit",
 			})
 		: spawnSync("npx", ["--yes", "--package=fengari-node-cli", "fengari", "tests/run_tests.lua"], {
-				cwd: ADDON_DIR,
+				cwd: addonDir,
 				stdio: "inherit",
 			});
 	if (res.status !== 0) {
@@ -116,9 +120,9 @@ function runTests() {
 	}
 }
 
-function getChangelogFromFile(version) {
+function getChangelogFromFile(addonName, addonDir, version) {
 	const candidates = [
-		path.join(ADDON_DIR, "CHANGELOG.md"),
+		path.join(addonDir, "CHANGELOG.md"),
 		path.join(REPO_ROOT, "CHANGELOG.md"),
 	];
 	const changelogPath = candidates.find((p) => fs.existsSync(p));
@@ -136,10 +140,10 @@ function getChangelogFromFile(version) {
 	const body = (nextHeading === -1 ? rest : rest.slice(0, nextHeading)).trim();
 	if (!body) return null;
 
-	return `### ${ADDON_NAME} v${version}\n\n${body}`;
+	return `### ${addonName} v${version}\n\n${body}`;
 }
 
-function getAutoChangelog(version) {
+function getAutoChangelog(addonName, version) {
 	try {
 		const tags = execFileSync("git", ["tag", "--sort=-v:refname"], {
 			cwd: REPO_ROOT,
@@ -152,17 +156,17 @@ function getAutoChangelog(version) {
 		const currentTag = `v${version}`;
 		const prevTag = tags.find((t) => t !== currentTag);
 		const range = prevTag ? `${prevTag}..HEAD` : "HEAD~5..HEAD";
-		const log = execFileSync("git", ["log", range, "--pretty=format:- %s", "--", ADDON_NAME], {
+		const log = execFileSync("git", ["log", range, "--pretty=format:- %s", "--", addonName], {
 			cwd: REPO_ROOT,
 			encoding: "utf8",
 		}).trim();
 		if (log) {
-			return `### RetPulse v${version}\n\n${log}`;
+			return `### ${addonName} v${version}\n\n${log}`;
 		}
 	} catch {
 		// Fall back to a simple note if git history isn't available.
 	}
-	return `### RetPulse v${version}\n\nRelease v${version}.`;
+	return `### ${addonName} v${version}\n\nRelease v${version}.`;
 }
 
 async function resolveGameVersionId(apiKey, versionStr) {
@@ -183,22 +187,22 @@ async function resolveGameVersionId(apiKey, versionStr) {
 	);
 }
 
-function buildZip(version, tocFiles) {
+function buildZip(addonName, addonDir, version, tocFiles) {
 	fs.mkdirSync(DIST_DIR, { recursive: true });
-	const stageRoot = path.join(DIST_DIR, `_stage_${version}`);
-	const stageAddon = path.join(stageRoot, ADDON_NAME);
+	const stageRoot = path.join(DIST_DIR, `_stage_${addonName}_${version}`);
+	const stageAddon = path.join(stageRoot, addonName);
 	fs.rmSync(stageRoot, { recursive: true, force: true });
 	fs.mkdirSync(stageAddon, { recursive: true });
 
-	const filesToCopy = [`${ADDON_NAME}.toc`, ...tocFiles];
-	if (fs.existsSync(path.join(ADDON_DIR, "CHANGELOG.md"))) filesToCopy.push("CHANGELOG.md");
-	if (fs.existsSync(path.join(ADDON_DIR, "LICENSE"))) filesToCopy.push("LICENSE");
+	const filesToCopy = [`${addonName}.toc`, ...tocFiles];
+	if (fs.existsSync(path.join(addonDir, "CHANGELOG.md"))) filesToCopy.push("CHANGELOG.md");
+	if (fs.existsSync(path.join(addonDir, "LICENSE"))) filesToCopy.push("LICENSE");
 	if (fs.existsSync(path.join(REPO_ROOT, "LICENSE")) && !filesToCopy.includes("LICENSE")) {
 		fs.copyFileSync(path.join(REPO_ROOT, "LICENSE"), path.join(stageAddon, "LICENSE"));
 	}
 
 	for (const rel of filesToCopy) {
-		const src = path.join(ADDON_DIR, rel);
+		const src = path.join(addonDir, rel);
 		const dst = path.join(stageAddon, rel);
 		if (!fs.existsSync(src)) {
 			throw new Error(`TOC references missing file: ${rel}`);
@@ -207,7 +211,7 @@ function buildZip(version, tocFiles) {
 		fs.copyFileSync(src, dst);
 	}
 
-	const zipPath = path.join(DIST_DIR, `${ADDON_NAME}-${version}.zip`);
+	const zipPath = path.join(DIST_DIR, `${addonName}-${version}.zip`);
 	fs.rmSync(zipPath, { force: true });
 
 	// Use Windows System32 bsdtar on win32 so Git Bash's GNU tar (which misparses
@@ -216,7 +220,7 @@ function buildZip(version, tocFiles) {
 		process.platform === "win32"
 			? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe")
 			: "tar";
-	execFileSync(tarBin, ["-a", "-cf", zipPath, "-C", stageRoot, ADDON_NAME], {
+	execFileSync(tarBin, ["-a", "-cf", zipPath, "-C", stageRoot, addonName], {
 		stdio: "inherit",
 	});
 
@@ -245,15 +249,22 @@ async function uploadToCurseForge(apiKey, projectId, zipPath, metadata) {
 
 async function main() {
 	const opts = parseArgs(process.argv.slice(2));
-	const { meta, files } = parseToc(TOC_PATH);
+	const addonName = opts.addon;
+	const addonDir = path.join(REPO_ROOT, addonName);
+	const tocPath = path.join(addonDir, `${addonName}.toc`);
+	if (!fs.existsSync(tocPath)) {
+		throw new Error(`Missing TOC file: ${tocPath}`);
+	}
+
+	const { meta, files } = parseToc(tocPath);
 	const version = meta.Version;
 	const projectId = meta["X-Curse-Project-ID"];
 	const gameVersionStr = interfaceToVersionString(meta.Interface);
 
-	console.log(`==> ${ADDON_NAME} v${version} | CurseForge Project ${projectId} | WoW ${gameVersionStr}`);
+	console.log(`==> ${addonName} v${version} | CurseForge Project ${projectId} | WoW ${gameVersionStr}`);
 
 	if (!opts.skipTests) {
-		runTests();
+		runTests(addonName, addonDir);
 	}
 
 	const apiKey = loadApiKey();
@@ -262,15 +273,15 @@ async function main() {
 	console.log(`    Matched: ${gameVersion.name} (id=${gameVersion.id})`);
 
 	console.log("==> Building clean release ZIP...");
-	const zipPath = buildZip(version, files);
+	const zipPath = buildZip(addonName, addonDir, version, files);
 	const sizeKb = (fs.statSync(zipPath).size / 1024).toFixed(1);
 	console.log(`    Created: ${zipPath} (${sizeKb} KB)`);
 
-	const changelog = opts.changelog || getChangelogFromFile(version) || getAutoChangelog(version);
+	const changelog = opts.changelog || getChangelogFromFile(addonName, addonDir, version) || getAutoChangelog(addonName, version);
 	const metadata = {
 		changelog,
 		changelogType: "markdown",
-		displayName: `${ADDON_NAME} v${version}`,
+		displayName: `${addonName} v${version}`,
 		gameVersions: [gameVersion.id],
 		releaseType: opts.releaseType,
 	};

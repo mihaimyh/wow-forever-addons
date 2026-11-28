@@ -58,8 +58,14 @@ function Config:OnInitialize()
 		AddCheck("smartContext", "Smart context filter (Inns / Mount / Flight)",
 			"Suppress consumable prompts in Resting Cities/Inns, on Mounts, and on Flight Paths so buffs are never wasted (still alerts for nearby Campfires outdoors).")
 
+		AddCheck("visualEffects", "Missing-buff perimeter light effect",
+			"Animate a smooth traveling light around any missing XP buff slot and the 1-click action icon (zero flashing, zero CPU when all buffs are active).")
+
 		AddCheck("readySound", "Play chime when buff completes",
 			"Play a subtle audio cue the instant Well Fed, Campfire 60s sit, or 3/3 Cozy Sleeping Bag finishes so you can stand up immediately.")
+
+		AddCheck("promptSound", "Play alert sound when a buff becomes missing",
+			"Play a soft quest-log cue once when an XP bonus expires or needs refreshing.")
 
 		local scaleSetting = Settings.RegisterAddOnSetting(category, "LevelPulse_Scale", "scale", ns.db,
 			Settings.VarType.Number, "HUD scale", 1.0)

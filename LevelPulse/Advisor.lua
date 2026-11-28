@@ -25,6 +25,7 @@ end
 
 function Advisor:OnInitialize()
 	self.current = nil
+	self.preferredKey = nil
 	self.statusLine = ""
 	self.campSitStartedAt = nil
 	self.eatingStartedAt = nil
@@ -70,6 +71,7 @@ end
 
 function Advisor:NoteActionClicked(action)
 	if not action then return end
+	self.preferredKey = nil
 	local now = GetTime and GetTime() or 0
 	if action.key == "campfire_sit" or action.key == "campfire_place" then
 		self.campSitStartedAt = now
@@ -79,6 +81,17 @@ function Advisor:NoteActionClicked(action)
 		self.bagSitStartedAt = now
 		local scanner = ns:GetModule("Scanner")
 		self.bagInitialStacks = (scanner and scanner.auras and scanner.auras.wellRestedStacks) or 0
+	end
+end
+
+function Advisor:SetPreferredKey(key)
+	self.preferredKey = key
+	if key and ns.char and type(ns.char.snoozedUntil) == "table" then
+		ns.char.snoozedUntil[key] = nil
+		if key == "campfire" then
+			ns.char.snoozedUntil["campfire_sit"] = nil
+			ns.char.snoozedUntil["campfire_place"] = nil
+		end
 	end
 end
 
@@ -288,6 +301,8 @@ function Advisor:Evaluate()
 		return nil
 	end
 
+	local candidates = {}
+
 	-- 1. Opportunistic Campfire Nearby: even in Smart Context (except when mounted),
 	--    walking past an active campfire outdoors prompts 1-click /sit!
 	local lastCampAt = ns.char and tonumber(ns.char.lastCampCompletedAt) or 0
@@ -295,150 +310,162 @@ function Advisor:Evaluate()
 	local needCamp = NeedsRefresh(auras.campBuff, auras.campBuffRemaining, earlySec) and not recentlyCamped
 	if (db.trackCampfireSit ~= false) and auras.campfireNearby and needCamp
 		and (not smartCtx or not ctx.mounted) and not self:IsSnoozed("campfire_sit") then
-		self.current = {
+		candidates[#candidates + 1] = {
 			key = "campfire_sit",
+			slotGroup = "campfire",
 			kind = "macro",
 			macrotext = "/sit",
 			title = "Campfire Nearby! (/sit 60s)",
-			subtitle = "Click: /sit for 1h Camp Buffs • R-Click: Skip",
+			subtitle = "Click icon: /sit for 1h Camp Buffs • R-Click: Skip",
 			icon = "Interface\\Icons\\Spell_Fire_Fire",
 			isCamp = true,
 		}
-		return self.current
 	end
 
-	-- Smart Context: suppress consumable spending in Resting Cities/Inns or while Mounted.
-	if smartCtx and (ctx.resting or ctx.mounted) then
-		self.current = nil
-		return nil
-	end
-
-	-- 2. Well Fed (+5% kill XP) — active in both Open World and Dungeons!
-	if (db.trackFood ~= false) and NeedsRefresh(auras.wellFed, auras.wellFedRemaining, earlySec)
-		and not self:IsSnoozed("food") then
-		local food = scanner:GetSelectedFood()
-		if food then
-			local sub = auras.wellFed
-				and string.format("Click icon: Refresh (%s left, x%d) • R-Click: Skip", ns.UITheme.FmtDuration(auras.wellFedRemaining), food.count)
-				or string.format("Click icon: +5%% Kill XP (x%d in bags) • R-Click: Skip", food.count)
-			self.current = {
-				key = "food",
-				kind = "item",
-				itemID = food.id,
-				bag = food.bag,
-				slot = food.slot,
-				title = food.name,
-				subtitle = sub,
-				icon = food.icon,
-			}
-			return self.current
-		end
-	end
-
-	-- 3. Cozy Sleeping Bag (+3% XP, 2h) & Student Fodder (Open World only, never mid-dungeon).
-	if not ctx.inInstance then
-		local bagItem = scanner.items.sleepingBag
-		local needBag = (not auras.wellRested)
-			or ((auras.wellRestedStacks or 0) < 3)
-			or ((auras.wellRestedRemaining or 0) <= earlySec)
-		if (db.trackSleepingBag ~= false) and bagItem and needBag and not self:IsSnoozed("sleeping_bag") then
-			local curStacks = auras.wellRested and (auras.wellRestedStacks or 0) or 0
-			self.current = {
-				key = "sleeping_bag",
-				kind = "item",
-				itemID = bagItem.id,
-				bag = bagItem.bag,
-				slot = bagItem.slot,
-				title = bagItem.name,
-				subtitle = string.format("Click icon: +3%% XP (%d/3 active) • R-Click: Skip", curStacks),
-				icon = bagItem.icon,
-			}
-			return self.current
-		end
-
-		local fodder = scanner.items.studentFodder
-		if (db.trackStudentFodder ~= false) and fodder and tel:GetRestedPercent() < 145
-			and not self:IsSnoozed("student_fodder") then
-			self.current = {
-				key = "student_fodder",
-				kind = "item",
-				itemID = fodder.id,
-				bag = fodder.bag,
-				slot = fodder.slot,
-				title = fodder.name,
-				subtitle = string.format("Click icon: +Rested XP (%d%% now, x%d)", tel:GetRestedPercent(), fodder.count),
-				icon = fodder.icon,
-			}
-			return self.current
-		end
-
-		-- 4. Place own Campfire (Outdoors, Open World, non-Resting only).
-		if (db.trackCampfirePlace ~= false) and ctx.outdoors and (not auras.campfireNearby) and needCamp
-			and not self:IsSnoozed("campfire_place") then
-			local spell = scanner.campfireSpell
-			local kit = scanner.items.campfireKit
-			if spell then
-				self.current = {
-					key = "campfire_place",
-					kind = "spell",
-					spellName = spell.name,
-					title = spell.name,
-					subtitle = "Click icon: Place Campfire (1h Buff) • R-Click: Skip",
-					icon = spell.icon,
-					isCamp = true,
-				}
-				return self.current
-			elseif kit then
-				self.current = {
-					key = "campfire_place",
+	-- Smart Context: suppress automatic consumable spending in Resting Cities/Inns or while Mounted,
+	-- unless the player explicitly clicked one of the Ready pills to summon its 1-Click icon.
+	local manualSummon = (self.preferredKey ~= nil) and (not ctx.mounted)
+	if (not smartCtx) or ((not ctx.resting and not ctx.mounted) or manualSummon) then
+		-- 2. Well Fed (+5% kill XP) — active in both Open World and Dungeons!
+		if (db.trackFood ~= false) and NeedsRefresh(auras.wellFed, auras.wellFedRemaining, earlySec)
+			and not self:IsSnoozed("food") then
+			local food = scanner:GetSelectedFood()
+			if food then
+				local sub = auras.wellFed
+					and string.format("Click icon: Refresh (%s left, x%d) • R-Click: Skip", ns.UITheme.FmtDuration(auras.wellFedRemaining), food.count)
+					or string.format("Click icon: Eat +5%% Kill XP (x%d in bags) • R-Click: Skip", food.count)
+				candidates[#candidates + 1] = {
+					key = "food",
+					slotGroup = "food",
 					kind = "item",
-					itemID = kit.id,
-					bag = kit.bag,
-					slot = kit.slot,
-					title = kit.name,
-					subtitle = string.format("Click icon: Place Campfire (x%d) • R-Click: Skip", kit.count),
-					icon = kit.icon,
-					isCamp = true,
+					itemID = food.id,
+					bag = food.bag,
+					slot = food.slot,
+					title = food.name,
+					subtitle = sub,
+					icon = food.icon,
 				}
-				return self.current
+			end
+		end
+
+		-- 3. Cozy Sleeping Bag (+3% XP, 2h) & Student Fodder (Open World only, never mid-dungeon).
+		if not ctx.inInstance then
+			local bagItem = scanner.items.sleepingBag
+			local needBag = (not auras.wellRested)
+				or ((auras.wellRestedStacks or 0) < 3)
+				or ((auras.wellRestedRemaining or 0) <= earlySec)
+			if (db.trackSleepingBag ~= false) and bagItem and needBag and not self:IsSnoozed("sleeping_bag") then
+				local curStacks = auras.wellRested and (auras.wellRestedStacks or 0) or 0
+				candidates[#candidates + 1] = {
+					key = "sleeping_bag",
+					slotGroup = "sleeping_bag",
+					kind = "item",
+					itemID = bagItem.id,
+					bag = bagItem.bag,
+					slot = bagItem.slot,
+					title = bagItem.name,
+					subtitle = string.format("Click icon: +3%% XP (%d/3 active) • R-Click: Skip", curStacks),
+					icon = bagItem.icon,
+				}
+			end
+
+			local fodder = scanner.items.studentFodder
+			if (db.trackStudentFodder ~= false) and fodder and tel:GetRestedPercent() < 145
+				and not self:IsSnoozed("student_fodder") then
+				candidates[#candidates + 1] = {
+					key = "student_fodder",
+					slotGroup = "sleeping_bag",
+					kind = "item",
+					itemID = fodder.id,
+					bag = fodder.bag,
+					slot = fodder.slot,
+					title = fodder.name,
+					subtitle = string.format("Click icon: +Rested XP (%d%% now, x%d)", tel:GetRestedPercent(), fodder.count),
+					icon = fodder.icon,
+				}
+			end
+
+			-- 4. Place own Campfire (Outdoors, Open World, non-Resting only).
+			if (db.trackCampfirePlace ~= false) and ctx.outdoors and (not auras.campfireNearby) and needCamp
+				and not self:IsSnoozed("campfire_place") then
+				local spell = scanner.campfireSpell
+				local kit = scanner.items.campfireKit
+				if spell then
+					candidates[#candidates + 1] = {
+						key = "campfire_place",
+						slotGroup = "campfire",
+						kind = "spell",
+						spellName = spell.name,
+						title = spell.name,
+						subtitle = "Click icon: Place Campfire (1h Buff) • R-Click: Skip",
+						icon = spell.icon,
+						isCamp = true,
+					}
+				elseif kit then
+					candidates[#candidates + 1] = {
+						key = "campfire_place",
+						slotGroup = "campfire",
+						kind = "item",
+						itemID = kit.id,
+						bag = kit.bag,
+						slot = kit.slot,
+						title = kit.name,
+						subtitle = string.format("Click icon: Place Campfire (x%d) • R-Click: Skip", kit.count),
+						icon = kit.icon,
+						isCamp = true,
+					}
+				end
+			end
+		end
+
+		-- 5. Optional Elixirs & Weapon Stones from bags.
+		if db.trackElixirs == true and NeedsRefresh(auras.elixirActive, auras.elixirRemaining, earlySec)
+			and not self:IsSnoozed("elixir") then
+			local elix = scanner.items.elixir
+			if elix then
+				candidates[#candidates + 1] = {
+					key = "elixir",
+					kind = "item",
+					itemID = elix.id,
+					bag = elix.bag,
+					slot = elix.slot,
+					title = elix.name,
+					subtitle = string.format("Click icon: Drink Elixir (x%d) • R-Click: Skip", elix.count),
+					icon = elix.icon,
+				}
+			end
+		end
+
+		if db.trackWeaponStones == true and scanner.hasTwoHandOrMeleeWeapon
+			and NeedsRefresh(scanner.hasMainHandEnchant, scanner.mainHandEnchantRemaining, earlySec)
+			and not self:IsSnoozed("weapon_stone") then
+			local stone = scanner.items.weaponStone
+			if stone and stone.bag ~= nil and stone.slot ~= nil then
+				candidates[#candidates + 1] = {
+					key = "weapon_stone",
+					kind = "macro",
+					macrotext = string.format("/use %d %d\n/use 16", stone.bag, stone.slot),
+					title = stone.name,
+					subtitle = string.format("Click icon: Apply to Weapon (x%d) • R-Click: Skip", stone.count),
+					icon = stone.icon,
+				}
 			end
 		end
 	end
 
-	-- 5. Optional Elixirs & Weapon Stones from bags.
-	if db.trackElixirs == true and NeedsRefresh(auras.elixirActive, auras.elixirRemaining, earlySec)
-		and not self:IsSnoozed("elixir") then
-		local elix = scanner.items.elixir
-		if elix then
-			self.current = {
-				key = "elixir",
-				kind = "item",
-				itemID = elix.id,
-				bag = elix.bag,
-				slot = elix.slot,
-				title = elix.name,
-				subtitle = string.format("Click icon: Drink Elixir (x%d) • R-Click: Skip", elix.count),
-				icon = elix.icon,
-			}
-			return self.current
+	if self.preferredKey then
+		for _, cand in ipairs(candidates) do
+			if cand.key == self.preferredKey or cand.slotGroup == self.preferredKey then
+				self.current = cand
+				return self.current
+			end
 		end
+		self.preferredKey = nil
 	end
 
-	if db.trackWeaponStones == true and scanner.hasTwoHandOrMeleeWeapon
-		and NeedsRefresh(scanner.hasMainHandEnchant, scanner.mainHandEnchantRemaining, earlySec)
-		and not self:IsSnoozed("weapon_stone") then
-		local stone = scanner.items.weaponStone
-		if stone and stone.bag ~= nil and stone.slot ~= nil then
-			self.current = {
-				key = "weapon_stone",
-				kind = "macro",
-				macrotext = string.format("/use %d %d\n/use 16", stone.bag, stone.slot),
-				title = stone.name,
-				subtitle = string.format("Click icon: Apply to Weapon (x%d) • R-Click: Skip", stone.count),
-				icon = stone.icon,
-			}
-			return self.current
-		end
+	if #candidates > 0 then
+		self.current = candidates[1]
+		return self.current
 	end
 
 	self.current = nil

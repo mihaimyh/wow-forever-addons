@@ -1,0 +1,13 @@
+# Changelog
+
+All notable changes to **LevelPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
+
+## [1.5.2] - 2026-11-29
+
+### Added
+- **Initial CurseForge Release** for **World of Warcraft: Forever (Interface 16001)**:
+  - **1-Click XP Buff Advisor (Out of Combat)**: Smart reminders and secure 1-click casting (`UIParent`-parented, zero combat taint) for **Well Fed** (+5% kill XP), **Campfire** (`/sit` near an existing campfire or place your own), **Cozy Sleeping Bag** (3/3 stacks), and **Student Fodder**.
+  - **DungeonJournal-Style HUD & Telemetry**: 3-column metrics (`XP/hr`, `ETA`, active XP bonuses), 3 icon buff pills with perimeter highlight, Adaptive Command Pill collapse, Shift+Drag placement, and corner resize grip.
+  - **Interactive Food Guide Drawer (`/lp food`)**: Level- and class-scaled Well Fed food recommendations with Ctrl+C copy box, Auction House search, Cooking filter, and chat shift-click.
+  - **Smart Context & Dungeon Isolation**: Suppresses consumable nags in Inns/Cities, Mounted, or on Flight Paths (while keeping opportunistic Campfire Nearby and 0-food alerts), and disables Sleeping Bag / Campfire placement inside dungeons.
+  - **Optional Consumables & QoL**: Opt-in bag Weapon Stone & stat Elixir tracking, right-click snooze, hollow Masque-safe icon borders, and secret-value safety across all combat/aura reads.

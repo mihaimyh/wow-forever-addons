@@ -20,7 +20,7 @@ local UI = ns:NewModule("UI")
 local T = ns.UITheme
 local GOLD, GOLD_BRIGHT = T.GOLD, T.GOLD_BRIGHT
 local IVORY, TEXT_WARM, MUTED = T.IVORY, T.TEXT_WARM, T.MUTED
-local READY, WARN, RESTED, CAMP = T.READY, T.WARN, T.RESTED, T.CAMP
+local READY, WARN, MISS, RESTED, CAMP = T.READY, T.WARN, T.MISS, T.RESTED, T.CAMP
 local SetPixelSize = T.SetPixelSize
 local SetPixelHeight = T.SetPixelHeight
 
@@ -543,7 +543,23 @@ local function CreateSlotPill(parent, width, defaultIcon)
 	SetPixelSize(pill, width, 24)
 	T.ApplyPillBackdrop(pill, 9, 2)
 
-	local ic = pill:CreateTexture(nil, "ARTWORK")
+	-- Dark ground-shade so additive perimeter light stays crisp on bright terrain
+	local shade = pill:CreateTexture(nil, "BACKGROUND", nil, -2)
+	shade:SetTexture(T.SOLID)
+	shade:SetPoint("TOPLEFT", -1, 1)
+	shade:SetPoint("BOTTOMRIGHT", 1, -1)
+	shade:SetColorTexture(0, 0, 0, 0.36)
+
+	-- Smooth clockwise perimeter comet ("lumină ce merge de jur împrejur")
+	local comet = T.CreatePerimeterComet(pill, width, 24, {
+		inset = 1.0,
+		radius = 3.0,
+		beads = 18,
+		step = 2.2,
+		sparkSize = 11,
+	})
+
+	local ic = pill:CreateTexture(nil, "ARTWORK", nil, 2)
 	SetPixelSize(ic, 14, 14)
 	ic:SetPoint("LEFT", pill, "LEFT", 5, 0)
 	ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
@@ -555,6 +571,11 @@ local function CreateSlotPill(parent, width, defaultIcon)
 	txt:SetJustifyH("LEFT")
 	txt:SetWordWrap(false)
 
+	pill.shade = shade
+	pill.comet = comet
+	pill.pulseState = nil
+	pill.cometColor = nil
+	pill.cometSpeed = 88
 	pill.icon = ic
 	pill.text = txt
 	return pill
@@ -657,14 +678,36 @@ function UI:Build()
 		self:ToggleFoodDrawer()
 	end)
 
-	-- Header Status Badge ("+8% XP", "IN INN", "MOUNTED", "UNLOCKED")
+	-- Header Status Badge ("+8% XP", "NO BUFFS", "IN INN", "MOUNTED", "UNLOCKED") — Click to Lock/Unlock!
 	local statusChip = CreateFrame("Frame", nil, frame, "BackdropTemplate")
 	SetPixelSize(statusChip, 68, 17)
 	statusChip:SetPoint("RIGHT", guideBtn, "LEFT", -3, 0)
+	statusChip:SetFrameLevel((frame:GetFrameLevel() or 5) + 4)
+	statusChip:EnableMouse(true)
 	T.ApplyPillBackdrop(statusChip, 8, 2)
 	local tagRight = T.MakeFontString(statusChip, "OVERLAY", "Label", "GameFontNormalSmall")
 	tagRight:SetPoint("CENTER", 0, 0)
 	tagRight:SetText("HUD")
+	statusChip:SetScript("OnEnter", function(c)
+		if not GameTooltip then return end
+		GameTooltip:SetOwner(c, "ANCHOR_BOTTOM")
+		local isUnlocked = ns.db and (ns.db.locked == false)
+		GameTooltip:AddLine(isUnlocked and "HUD Unlocked" or "HUD Locked", GOLD[1], GOLD[2], GOLD[3])
+		GameTooltip:AddLine(isUnlocked and "Click: Lock HUD position" or "Click: Unlock HUD to move freely", 0.42, 0.94, 0.42)
+		GameTooltip:Show()
+	end)
+	statusChip:SetScript("OnLeave", function()
+		if GameTooltip then GameTooltip:Hide() end
+	end)
+	statusChip:SetScript("OnMouseUp", function(_, btn)
+		if btn == "LeftButton" and ns.db and not (InCombatLockdown and InCombatLockdown()) then
+			PlayJournalSound(false)
+			ns.db.locked = not (ns.db.locked ~= false)
+			local cfg = ns:GetModule("Config")
+			if cfg and cfg.Sync then cfg:Sync("locked") end
+			if ns.SetLocked then ns.SetLocked(ns.db.locked) else self:Refresh() end
+		end
+	end)
 
 	-- 2. Three-Column Telemetry Strip (RunTracker style: crisp muted label + bold white metric)
 	local colW = math.floor((W - 20) / 3)
@@ -697,6 +740,53 @@ function UI:Build()
 	local campPill = CreateSlotPill(frame, pillW, CAMP_ICON_DEFAULT)
 	campPill:SetPoint("LEFT", bagPill, "RIGHT", pillGap, 0)
 
+	local function WireInteractivePill(pill, slotGroup)
+		pill:EnableMouse(true)
+		pill:RegisterForDrag("LeftButton")
+		pill:SetScript("OnDragStart", function()
+			if CanDragHUD() then
+				self.isDragging = true
+				frame:StartMoving()
+			end
+		end)
+		pill:SetScript("OnDragStop", function()
+			self.isDragging = false
+			frame:StopMovingOrSizing()
+			self:SavePosition()
+			self:AnchorClickButton()
+			self:AnchorFoodDrawer()
+		end)
+		pill:SetScript("OnEnter", function()
+			self:ShowStatusTooltip(frame)
+		end)
+		pill:SetScript("OnLeave", function()
+			if GameTooltip then GameTooltip:Hide() end
+		end)
+		pill:SetScript("OnMouseUp", function(p, mouseButton)
+			if self.isDragging then return end
+			if mouseButton == "RightButton" then
+				if ns.OpenOptions then ns:OpenOptions() end
+				return
+			end
+			if mouseButton ~= "LeftButton" or (InCombatLockdown and InCombatLockdown()) then return end
+			if slotGroup == "food" and (p.pulseState == "missing" or p.pulseState == nil) then
+				PlayJournalSound(false)
+				if GameTooltip then GameTooltip:Hide() end
+				self:ToggleFoodDrawer(true)
+				return
+			end
+			local adv = ns:GetModule("Advisor")
+			if adv and adv.SetPreferredKey then
+				PlayJournalSound(false)
+				adv:SetPreferredKey(slotGroup)
+				self:Refresh()
+			end
+		end)
+	end
+	WireInteractivePill(foodPill, "food")
+	WireInteractivePill(bagPill, "sleeping_bag")
+	WireInteractivePill(campPill, "campfire")
+
 	-- 4. Expandable 1-Click Action Callout Card (shown only when an XP buff needs clicking)
 	local actionTray = CreateFrame("Frame", nil, frame, "BackdropTemplate")
 	SetPixelHeight(actionTray, 46)
@@ -717,14 +807,29 @@ function UI:Build()
 	iconHolder:SetPoint("LEFT", actionTray, "LEFT", 6, 0)
 	iconHolder:Hide()
 
-	local iconBorder = iconHolder:CreateTexture(nil, "BACKGROUND")
-	iconBorder:SetPoint("TOPLEFT", -1, 1)
-	iconBorder:SetPoint("BOTTOMRIGHT", 1, -1)
-	iconBorder:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.95)
+	-- Dark ground-shade under icon so additive halo stays legible over snow/sand (Lueur rule)
+	local iconShade = iconHolder:CreateTexture(nil, "BACKGROUND", nil, -6)
+	iconShade:SetTexture(T.SOLID)
+	iconShade:SetPoint("TOPLEFT", -3, 3)
+	iconShade:SetPoint("BOTTOMRIGHT", 3, -3)
+	iconShade:SetColorTexture(0, 0, 0, 0.50)
 
-	local iconTex = iconHolder:CreateTexture(nil, "ARTWORK")
+	local iconTex = iconHolder:CreateTexture(nil, "ARTWORK", nil, 1)
 	iconTex:SetAllPoints()
 	iconTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+	-- Hollow 4-edge 1px border on OVERLAY (zero solid center fill -> can NEVER obscure iconTex!)
+	local iconBorder = T.CreateHollowBorder(iconHolder, 1)
+	iconBorder:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.95)
+
+	-- Matching smooth perimeter comet around the 36x36 clickable icon (zero flash!)
+	local iconComet = T.CreatePerimeterComet(iconHolder, T.ICON_SZ + 2, T.ICON_SZ + 2, {
+		inset = 0.5,
+		radius = 1.5,
+		beads = 15,
+		step = 2.0,
+		sparkSize = 10,
+	})
 
 	local topLine = T.MakeFontString(actionTray, "OVERLAY", "Title", "GameFontHighlightSmall")
 	topLine:SetPoint("TOPLEFT", iconHolder, "TOPRIGHT", 8, -3)
@@ -800,7 +905,13 @@ function UI:Build()
 		if cfg and cfg.Sync then cfg:Sync("scale") end
 	end)
 
+	local fxFrame = CreateFrame("Frame", nil, frame)
+
 	self.frame = frame
+	self.fxFrame = fxFrame
+	self.fxRunning = false
+	self.fxTime = 0
+	self.missingBonusCount = 0
 	self.accent = headerLine
 	self.statusChip = statusChip
 	self.col1Lbl, self.col1Val = col1Lbl, col1Val
@@ -810,9 +921,12 @@ function UI:Build()
 	self.bagPill = bagPill
 	self.campPill = campPill
 	self.actionTray = actionTray
+	self.traySheen = traySheen
 	self.iconHolder = iconHolder
+	self.iconShade = iconShade
 	self.iconBorder = iconBorder
 	self.iconTex = iconTex
+	self.iconComet = iconComet
 	self.topLine = topLine
 	self.subLine = subLine
 	self.tagRight = tagRight
@@ -842,6 +956,13 @@ function UI:AnchorClickButton()
 	local btn = self.clickBtn
 	if not btn or (InCombatLockdown and InCombatLockdown()) then return end
 
+	if self.frame and self.frame.GetFrameStrata then
+		btn:SetFrameStrata(self.frame:GetFrameStrata())
+	end
+	local holderLvl = (self.iconHolder and self.iconHolder.GetFrameLevel and self.iconHolder:GetFrameLevel())
+		or ((self.frame and self.frame.GetFrameLevel and self.frame:GetFrameLevel() or 5) + 4)
+	btn:SetFrameLevel(math.max(20, holderLvl + 15))
+
 	local scale = (ns.db and ns.db.scale) or 1.0
 	btn:SetScale(scale)
 	SetPixelSize(btn, T.ICON_SZ, T.ICON_SZ)
@@ -867,7 +988,13 @@ function UI:BuildClickButton(frame, iconHolder)
 	if not ok or not btn then return end
 	SetPixelSize(btn, T.ICON_SZ, T.ICON_SZ)
 	if frame.GetFrameStrata then btn:SetFrameStrata(frame:GetFrameStrata()) end
-	btn:SetFrameLevel((iconHolder:GetFrameLevel() or 5) + 10)
+	btn:SetFrameLevel((iconHolder:GetFrameLevel() or 5) + 15)
+	if btn.SetHighlightTexture then
+		btn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+	end
+	if btn.SetPushedTexture then
+		btn:SetPushedTexture("Interface\\Buttons\\UI-Quickslot-Depress")
+	end
 	btn:RegisterForClicks("AnyDown", "AnyUp")
 	btn:RegisterForDrag("LeftButton")
 	btn:EnableMouse(false)
@@ -886,7 +1013,7 @@ function UI:BuildClickButton(frame, iconHolder)
 		self:AnchorFoodDrawer()
 	end)
 	btn:HookScript("PreClick", function(_, mouseButton)
-		if InCombatLockdown and InCombatLockdown() then return end
+		if self.isDragging or (InCombatLockdown and InCombatLockdown()) then return end
 		if mouseButton == "LeftButton" and self.boundAction then
 			local now = GetTime and GetTime() or 0
 			if (now - (self.lastLeftClickAt or 0)) > 0.25 then
@@ -899,7 +1026,7 @@ function UI:BuildClickButton(frame, iconHolder)
 		end
 	end)
 	btn:HookScript("PostClick", function(_, mouseButton)
-		if InCombatLockdown and InCombatLockdown() then return end
+		if self.isDragging or (InCombatLockdown and InCombatLockdown()) then return end
 		if mouseButton == "RightButton" and self.boundAction and self.boundAction.key then
 			local now = GetTime and GetTime() or 0
 			if (now - (self.lastSnoozeClickAt or 0)) > 0.35 then
@@ -933,21 +1060,11 @@ function UI:BuildClickButton(frame, iconHolder)
 end
 
 function UI:InitMasque()
-	if not LibStub then return end
-	local ok, MSQ = pcall(LibStub, "Masque", true)
-	if not ok or not MSQ or type(MSQ.Group) ~= "function" then return end
-	if self.iconHolder and self.iconTex then
-		local okG, grp = pcall(MSQ.Group, MSQ, "LevelPulse", "Action Icon")
-		if okG and grp and type(grp.AddButton) == "function" then
-			pcall(grp.AddButton, grp, self.iconHolder, {
-				Icon = self.iconTex,
-				Normal = false,
-				Highlight = false,
-				Pushed = false,
-			})
-			self.masqued = true
-		end
-	end
+	-- Intentionally do NOT register the embedded callout iconHolder with Masque:
+	-- On WoW: Forever (16001), Masque demotes Regions.Icon to ("BACKGROUND", 0) and
+	-- attaches MaskTextures that corrupt embedded callout icons. Our hollow 1px
+	-- bronze-gold frame + procedural halo matches the DungeonJournal card natively.
+	self.masqued = false
 end
 
 function UI:ApplyModeLayout(expanded)
@@ -970,8 +1087,9 @@ function UI:UpdateSecureAction(action, visible)
 	local btn = self.clickBtn
 	if not btn or (InCombatLockdown and InCombatLockdown()) then return end
 
-	local locked = (not ns.db) or (ns.db.locked ~= false)
-	local actionable = locked and visible and action ~= nil
+	-- Keep the 36x36 action icon clickable even while UNLOCKED (btn forwards drag
+	-- events to frame when dragged, and activates Eat / Cozy Bag / /sit when clicked!).
+	local actionable = visible and action ~= nil
 		and (action.kind == "item" or action.kind == "spell" or action.kind == "macro")
 
 	if not actionable then
@@ -991,9 +1109,20 @@ function UI:UpdateSecureAction(action, visible)
 
 	self:AnchorClickButton()
 
+	local itemSpec = nil
+	if action.kind == "item" then
+		if action.bag ~= nil and action.slot ~= nil then
+			itemSpec = string.format("%d %d", action.bag, action.slot)
+		elseif action.title and action.title ~= "" then
+			itemSpec = action.title
+		elseif action.itemID then
+			itemSpec = "item:" .. tostring(action.itemID)
+		end
+	end
+
 	local sig = string.format("%s:%s:%s:%s",
 		tostring(action.kind),
-		tostring(action.itemID or ""),
+		tostring(itemSpec or ""),
 		tostring(action.spellName or ""),
 		tostring(action.macrotext or ""))
 
@@ -1008,9 +1137,9 @@ function UI:UpdateSecureAction(action, visible)
 	btn:SetAttribute("spell1", nil)
 	btn:SetAttribute("macrotext1", nil)
 
-	if action.kind == "item" and action.itemID then
+	if action.kind == "item" and itemSpec then
 		btn:SetAttribute("type1", "item")
-		btn:SetAttribute("item1", "item:" .. tostring(action.itemID))
+		btn:SetAttribute("item1", itemSpec)
 	elseif action.kind == "spell" and action.spellName then
 		btn:SetAttribute("type1", "spell")
 		btn:SetAttribute("spell1", action.spellName)
@@ -1024,40 +1153,132 @@ local function StyleSlotPill(pill, state, text, iconTex)
 	if not pill then return end
 	if iconTex then pill.icon:SetTexture(iconTex) end
 	pill.text:SetText(text)
+	if pill.icon.SetDesaturated then pill.icon:SetDesaturated(state == "missing") end
+	if pill.icon.SetVertexColor then
+		if state == "missing" then
+			pill.icon:SetVertexColor(0.95, 0.56, 0.50, 0.88)
+		else
+			pill.icon:SetVertexColor(1, 1, 1, 1)
+		end
+	end
 	if state == "active" then
 		pill:SetBackdropColor(T.BG_PILL_OK[1], T.BG_PILL_OK[2], T.BG_PILL_OK[3], T.BG_PILL_OK[4])
 		pill:SetBackdropBorderColor(T.BORDER_READY[1], T.BORDER_READY[2], T.BORDER_READY[3], 1)
 		pill.text:SetTextColor(READY[1], READY[2], READY[3])
+		pill.pulseState = nil
+		pill.cometColor = nil
+		if pill.comet then pill.comet:Hide() end
+	elseif state == "expiring" then
+		pill:SetBackdropColor(T.BG_PILL_WARN[1], T.BG_PILL_WARN[2], T.BG_PILL_WARN[3], T.BG_PILL_WARN[4])
+		pill:SetBackdropBorderColor(T.BORDER_WARN[1], T.BORDER_WARN[2], T.BORDER_WARN[3], 1)
+		pill.text:SetTextColor(WARN[1], WARN[2], WARN[3])
+		pill.pulseState = "expiring"
+		pill.cometColor = WARN
+		pill.cometSpeed = 114
+		pill.cometShowSpark = true
 	elseif state == "ready" then
 		pill:SetBackdropColor(T.BG_PILL_WARN[1], T.BG_PILL_WARN[2], T.BG_PILL_WARN[3], T.BG_PILL_WARN[4])
 		pill:SetBackdropBorderColor(T.BORDER_WARN[1], T.BORDER_WARN[2], T.BORDER_WARN[3], 1)
 		pill.text:SetTextColor(GOLD_BRIGHT[1], GOLD_BRIGHT[2], GOLD_BRIGHT[3])
+		pill.pulseState = "ready"
+		pill.cometColor = GOLD_BRIGHT
+		pill.cometSpeed = 98
+		pill.cometShowSpark = true
 	elseif state == "camp" then
 		pill:SetBackdropColor(T.BG_PILL_WARN[1], T.BG_PILL_WARN[2], T.BG_PILL_WARN[3], T.BG_PILL_WARN[4])
 		pill:SetBackdropBorderColor(T.BORDER_CAMP[1], T.BORDER_CAMP[2], T.BORDER_CAMP[3], 1)
 		pill.text:SetTextColor(CAMP[1], CAMP[2], CAMP[3])
+		pill.pulseState = "camp"
+		pill.cometColor = CAMP
+		pill.cometSpeed = 98
+		pill.cometShowSpark = true
+	elseif state == "missing" then
+		pill:SetBackdropColor(T.BG_PILL_MISS[1], T.BG_PILL_MISS[2], T.BG_PILL_MISS[3], T.BG_PILL_MISS[4])
+		pill:SetBackdropBorderColor(T.BORDER_MISS[1], T.BORDER_MISS[2], T.BORDER_MISS[3], 1)
+		pill.text:SetTextColor(MISS[1], MISS[2], MISS[3])
+		pill.pulseState = "missing"
+		pill.cometColor = MISS
+		pill.cometSpeed = 56
+		pill.cometShowSpark = false
 	else
 		pill:SetBackdropColor(T.BG_PILL[1], T.BG_PILL[2], T.BG_PILL[3], T.BG_PILL[4])
 		pill:SetBackdropBorderColor(0.32, 0.28, 0.22, 0.90)
 		pill.text:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
+		pill.pulseState = nil
+		pill.cometColor = nil
+		if pill.comet then pill.comet:Hide() end
 	end
 end
 
 function UI:UpdateDashboardWidgets(scanner, tel, adv, bonusPct, placing)
+	local db = ns.db or {}
 	local a = scanner.auras
 	local Fmt = T.FmtDuration
 	local xph = tel:GetXPPerHour()
 	local eta = tel:GetETASeconds()
 	local restedPct = tel:GetRestedPercent()
 	local progPct = math.floor(tel:GetXPProgress() * 100 + 0.5)
+	local earlySec = tonumber(db.earlyRefreshSeconds) or 90
+	local ctx = adv:GetContext()
+	local pauseTag = adv:GetPauseTag()
+	local activeZone = (pauseTag == nil)
+
+	-- 3 Rounded Visual Slot Pills (Food · Bag · Camp) — compute missing states first
+	-- Note: 0 Food out-of-stock alert stays visible even in Inns/Cities (where you buy/cook food!).
+	local food = scanner:GetSelectedFood()
+	if a.wellFed then
+		local st = ((a.wellFedRemaining or 0) <= earlySec) and "expiring" or "active"
+		StyleSlotPill(self.foodPill, st, Fmt(a.wellFedRemaining), (food and food.icon) or FOOD_ICON_DEFAULT)
+	elseif food then
+		StyleSlotPill(self.foodPill, "ready", string.format("x%d", food.count), food.icon or FOOD_ICON_DEFAULT)
+	elseif (db.trackFood ~= false) and not ctx.onTaxi and not ctx.mounted then
+		StyleSlotPill(self.foodPill, "missing", "0 Food", FOOD_ICON_DEFAULT)
+	else
+		StyleSlotPill(self.foodPill, "idle", "0 Food", FOOD_ICON_DEFAULT)
+	end
+
+	if a.wellRested then
+		local fullBag = ((a.wellRestedStacks or 1) >= 3) and ((a.wellRestedRemaining or 0) > earlySec)
+		StyleSlotPill(self.bagPill, fullBag and "active" or "expiring",
+			string.format("%d/3 %s", a.wellRestedStacks or 1, Fmt(a.wellRestedRemaining)), BAG_ICON_DEFAULT)
+	elseif scanner.items.sleepingBag and not ctx.inInstance then
+		StyleSlotPill(self.bagPill, "ready", "Ready", scanner.items.sleepingBag.icon or BAG_ICON_DEFAULT)
+	elseif (db.trackSleepingBag ~= false) and not ctx.inInstance and activeZone and (tel.level or 1) >= 14 then
+		StyleSlotPill(self.bagPill, "missing", "Bag —", BAG_ICON_DEFAULT)
+	else
+		StyleSlotPill(self.bagPill, "idle", "Bag —", BAG_ICON_DEFAULT)
+	end
+
+	if a.campBuff then
+		local st = ((a.campBuffRemaining or 0) <= earlySec) and "expiring" or "active"
+		StyleSlotPill(self.campPill, st, Fmt(a.campBuffRemaining), CAMP_ICON_DEFAULT)
+	elseif a.campfireNearby then
+		StyleSlotPill(self.campPill, "camp", "Fire!", CAMP_ICON_DEFAULT)
+	elseif (scanner.campfireSpell or scanner.items.campfireKit) and not ctx.inInstance then
+		StyleSlotPill(self.campPill, "ready", "Ready", CAMP_ICON_DEFAULT)
+	elseif (db.trackCampfireSit ~= false or db.trackCampfirePlace ~= false) and not ctx.inInstance and activeZone then
+		StyleSlotPill(self.campPill, "missing", "Camp —", CAMP_ICON_DEFAULT)
+	else
+		StyleSlotPill(self.campPill, "idle", "Camp —", CAMP_ICON_DEFAULT)
+	end
+
+	local missingCount = 0
+	for _, p in ipairs({ self.foodPill, self.bagPill, self.campPill }) do
+		if p and p.pulseState ~= nil then
+			missingCount = missingCount + 1
+		end
+	end
+	self.missingBonusCount = missingCount
 
 	-- 3-Column Metrics
 	self.col1Lbl:SetText("XP BONUS")
 	self.col1Val:SetText(string.format("+%d%%", bonusPct))
-	if bonusPct >= 8 then
+	if bonusPct >= 8 or (bonusPct > 0 and missingCount == 0) then
 		self.col1Val:SetTextColor(READY[1], READY[2], READY[3])
 	elseif bonusPct > 0 then
 		self.col1Val:SetTextColor(GOLD_BRIGHT[1], GOLD_BRIGHT[2], GOLD_BRIGHT[3])
+	elseif missingCount > 0 and activeZone then
+		self.col1Val:SetTextColor(MISS[1], MISS[2], MISS[3])
 	else
 		self.col1Val:SetTextColor(IVORY[1], IVORY[2], IVORY[3])
 	end
@@ -1082,36 +1303,7 @@ function UI:UpdateDashboardWidgets(scanner, tel, adv, bonusPct, placing)
 		self.col3Val:SetTextColor(rc[1], rc[2], rc[3])
 	end
 
-	-- 3 Rounded Visual Slot Pills (Food · Bag · Camp)
-	local food = scanner:GetSelectedFood()
-	if a.wellFed then
-		StyleSlotPill(self.foodPill, "active", Fmt(a.wellFedRemaining), (food and food.icon) or FOOD_ICON_DEFAULT)
-	elseif food then
-		StyleSlotPill(self.foodPill, "ready", string.format("x%d", food.count), food.icon or FOOD_ICON_DEFAULT)
-	else
-		StyleSlotPill(self.foodPill, "idle", "0 Food", FOOD_ICON_DEFAULT)
-	end
-
-	if a.wellRested then
-		StyleSlotPill(self.bagPill, "active", string.format("%d/3 %s", a.wellRestedStacks or 1, Fmt(a.wellRestedRemaining)), BAG_ICON_DEFAULT)
-	elseif scanner.items.sleepingBag then
-		StyleSlotPill(self.bagPill, "ready", "Ready", scanner.items.sleepingBag.icon or BAG_ICON_DEFAULT)
-	else
-		StyleSlotPill(self.bagPill, "idle", "Bag —", BAG_ICON_DEFAULT)
-	end
-
-	if a.campBuff then
-		StyleSlotPill(self.campPill, "active", Fmt(a.campBuffRemaining), CAMP_ICON_DEFAULT)
-	elseif a.campfireNearby then
-		StyleSlotPill(self.campPill, "camp", "Fire!", CAMP_ICON_DEFAULT)
-	elseif scanner.campfireSpell or scanner.items.campfireKit then
-		StyleSlotPill(self.campPill, "ready", "Ready", CAMP_ICON_DEFAULT)
-	else
-		StyleSlotPill(self.campPill, "idle", "Camp —", CAMP_ICON_DEFAULT)
-	end
-
-	-- Top-Right Status Chip
-	local pauseTag = adv:GetPauseTag()
+	-- Top-Right Status Chip (steady static tint, zero flashing)
 	if placing then
 		self.tagRight:SetText("UNLOCKED")
 		self.tagRight:SetTextColor(READY[1], READY[2], READY[3])
@@ -1123,16 +1315,134 @@ function UI:UpdateDashboardWidgets(scanner, tel, adv, bonusPct, placing)
 		self.tagRight:SetTextColor(pCol[1], pCol[2], pCol[3])
 		self.statusChip:SetBackdropColor(T.BG_PILL[1], T.BG_PILL[2], T.BG_PILL[3], 0.96)
 		self.statusChip:SetBackdropBorderColor(pCol[1] * 0.7, pCol[2] * 0.7, pCol[3] * 0.7, 1)
-	elseif bonusPct > 0 then
+	elseif bonusPct > 0 and missingCount == 0 then
 		self.tagRight:SetText(string.format("+%d%% XP", bonusPct))
 		self.tagRight:SetTextColor(READY[1], READY[2], READY[3])
 		self.statusChip:SetBackdropColor(T.BG_PILL_OK[1], T.BG_PILL_OK[2], T.BG_PILL_OK[3], 0.96)
 		self.statusChip:SetBackdropBorderColor(T.BORDER_READY[1], T.BORDER_READY[2], T.BORDER_READY[3], 1)
+	elseif bonusPct > 0 and missingCount > 0 then
+		self.tagRight:SetText(string.format("+%d%% XP", bonusPct))
+		self.tagRight:SetTextColor(WARN[1], WARN[2], WARN[3])
+		self.statusChip:SetBackdropColor(T.BG_PILL_WARN[1], T.BG_PILL_WARN[2], T.BG_PILL_WARN[3], 0.96)
+		self.statusChip:SetBackdropBorderColor(T.BORDER_WARN[1], T.BORDER_WARN[2], T.BORDER_WARN[3], 1)
+	elseif missingCount > 0 then
+		self.tagRight:SetText("NO BUFFS")
+		self.tagRight:SetTextColor(MISS[1], MISS[2], MISS[3])
+		self.statusChip:SetBackdropColor(T.BG_PILL_MISS[1], T.BG_PILL_MISS[2], T.BG_PILL_MISS[3], 0.96)
+		self.statusChip:SetBackdropBorderColor(T.BORDER_MISS[1], T.BORDER_MISS[2], T.BORDER_MISS[3], 1)
 	else
 		self.tagRight:SetText("TRACKING")
 		self.tagRight:SetTextColor(GOLD_BRIGHT[1], GOLD_BRIGHT[2], GOLD_BRIGHT[3])
 		self.statusChip:SetBackdropColor(T.BG_PILL[1], T.BG_PILL[2], T.BG_PILL[3], 0.96)
 		self.statusChip:SetBackdropBorderColor(T.BORDER[1], T.BORDER[2], T.BORDER[3], 1)
+	end
+end
+
+function UI:HidePerimeterEffects()
+	for _, p in ipairs({ self.foodPill, self.bagPill, self.campPill }) do
+		if p and p.comet then p.comet:Hide() end
+	end
+	if self.iconComet then self.iconComet:Hide() end
+end
+
+function UI:StepEffects(dt)
+	if not self.frame or not self.frame:IsShown() or (self.combatFlag == true) then
+		self:HidePerimeterEffects()
+		if self.fxFrame then self.fxFrame:SetScript("OnUpdate", nil) end
+		self.fxRunning = false
+		return
+	end
+
+	local fxEnabled = not ns.db or (ns.db.visualEffects ~= false)
+	if not fxEnabled then
+		self:HidePerimeterEffects()
+		if self.fxFrame then self.fxFrame:SetScript("OnUpdate", nil) end
+		self.fxRunning = false
+		return
+	end
+
+	local alive = false
+	self.fxTime = (self.fxTime or 0) + dt
+
+	-- 1. Orbiting perimeter comet around each missing / ready / expiring XP buff slot
+	for _, p in ipairs({ self.foodPill, self.bagPill, self.campPill }) do
+		if p and p.comet then
+			if p.pulseState and p.cometColor then
+				alive = true
+				p.comet:SetColor(p.cometColor[1], p.cometColor[2], p.cometColor[3])
+				p.comet:SetSparkShown(p.cometShowSpark ~= false)
+				p.comet:Show()
+				p.comet:SetDistance(self.fxTime * (p.cometSpeed or 86))
+			else
+				p.comet:Hide()
+			end
+		end
+	end
+
+	-- 2. Matching perimeter comet around the 36x36 1-Click action icon when clickable
+	if self.iconComet then
+		if self.fxActionMode == "prompt" and self.iconHolder and self.iconHolder:IsShown() then
+			alive = true
+			local c = self.iconCometColor or GOLD_BRIGHT
+			self.iconComet:SetColor(c[1], c[2], c[3])
+			self.iconComet:Show()
+			self.iconComet:SetDistance(self.fxTime * 92)
+		else
+			self.iconComet:Hide()
+		end
+	end
+
+	-- Zero-CPU Idle Rule: detach OnUpdate immediately once all buffs are active
+	if not alive and self.fxFrame then
+		self.fxTime = 0
+		self.fxFrame:SetScript("OnUpdate", nil)
+		self.fxRunning = false
+	end
+end
+
+function UI:SyncEffects(action, inCombat)
+	if not self.fxFrame then return end
+	local fxEnabled = not ns.db or (ns.db.visualEffects ~= false)
+	local missingCount = self.missingBonusCount or 0
+
+	if inCombat or not self.frame:IsShown() or not fxEnabled then
+		self.fxActionMode = nil
+		self:HidePerimeterEffects()
+		self.fxFrame:SetScript("OnUpdate", nil)
+		self.fxRunning = false
+		return
+	end
+
+	-- Optional rising-edge audio cue when bonuses first become missing
+	if missingCount > 0 and (self.prevMissingCount or 0) == 0 then
+		if ns.db and ns.db.promptSound == true and PlaySound then
+			local kit = (SOUNDKIT and SOUNDKIT.IG_QUEST_LOG_OPEN) or 844
+			pcall(PlaySound, kit)
+		end
+	end
+	self.prevMissingCount = missingCount
+
+	if action and not action.isReadyFlash and action.kind ~= "channel" then
+		self.fxActionMode = "prompt"
+	else
+		self.fxActionMode = nil
+	end
+
+	local needLoop = (missingCount > 0) or (self.fxActionMode == "prompt")
+	if needLoop and not self.fxRunning then
+		self.fxRunning = true
+		self.fxFrame:SetScript("OnUpdate", function(_, elapsed)
+			self:StepEffects(math.min(0.10, elapsed or 0.016))
+		end)
+		self:StepEffects(0)
+	elseif needLoop then
+		self:StepEffects(0)
+	else
+		self:HidePerimeterEffects()
+		if self.fxRunning then
+			self.fxFrame:SetScript("OnUpdate", nil)
+			self.fxRunning = false
+		end
 	end
 end
 
@@ -1150,6 +1460,7 @@ function UI:RefreshInner()
 	local placing = (db.locked == false)
 
 	if inCombat then
+		self:SyncEffects(nil, true)
 		self.frame:SetAlpha(0)
 		if self.foodDrawer and self.foodDrawer:IsShown() then
 			self.foodDrawer:Hide()
@@ -1159,6 +1470,7 @@ function UI:RefreshInner()
 
 	if not db.enabled then
 		self.frame:Hide()
+		self:SyncEffects(nil, false)
 		self:UpdateSecureAction(nil, false)
 		return
 	end
@@ -1173,6 +1485,7 @@ function UI:RefreshInner()
 
 	if not placing and tel:IsMaxLevel() then
 		self.frame:Hide()
+		self:SyncEffects(nil, false)
 		self:UpdateSecureAction(nil, false)
 		return
 	end
@@ -1183,6 +1496,7 @@ function UI:RefreshInner()
 
 	if not shouldShow then
 		self.frame:Hide()
+		self:SyncEffects(nil, false)
 		self:UpdateSecureAction(nil, false)
 		return
 	end
@@ -1208,11 +1522,11 @@ function UI:RefreshInner()
 			bdCol = RESTED
 		end
 
-		if not self.masqued then
-			self.iconBorder:SetColorTexture(bCol[1], bCol[2], bCol[3], 0.95)
-		end
+		self.iconBorder:SetColorTexture(bCol[1], bCol[2], bCol[3], 0.95)
+		self.iconCometColor = bCol
 		self.actionTray:SetBackdropBorderColor(bdCol[1], bdCol[2], bdCol[3], 1)
 		self.frame:SetBackdropBorderColor(bdCol[1], bdCol[2], bdCol[3], 1)
+		self.baseBorderCol = bdCol
 
 		self.topLine:SetText(action.title or "")
 		self.topLine:SetTextColor(IVORY[1], IVORY[2], IVORY[3])
@@ -1229,10 +1543,18 @@ function UI:RefreshInner()
 		end
 
 		self.frame:Show()
+		self:SyncEffects(action, false)
 		self:UpdateSecureAction(action, true)
 	else
 		self:ApplyModeLayout(false)
-		local bd = (bonusPct >= 8) and T.BORDER_READY or T.BORDER
+		local missingCount = self.missingBonusCount or 0
+		local bd = T.BORDER
+		if bonusPct >= 8 or (bonusPct > 0 and missingCount == 0) then
+			bd = T.BORDER_READY
+		elseif missingCount > 0 then
+			bd = (bonusPct == 0) and T.BORDER_MISS or T.BORDER_WARN
+		end
+		self.baseBorderCol = bd
 		self.frame:SetBackdropBorderColor(bd[1], bd[2], bd[3], 1)
 
 		-- Keep topLine/subLine populated with compact summary for state inspection
@@ -1244,6 +1566,7 @@ function UI:RefreshInner()
 		self.xpBar:SetValue(tel:GetXPProgress())
 
 		self.frame:Show()
+		self:SyncEffects(nil, false)
 		self:UpdateSecureAction(nil, false)
 	end
 end

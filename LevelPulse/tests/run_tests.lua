@@ -422,7 +422,7 @@ Test("1. Food scanner skips plain bread, picks best usable Well Fed food, and su
 	ui:Refresh()
 	AssertEq(ui.isExpanded, true, "HUD must expand to show 1-Click food icon")
 	AssertEq(ui.clickBtn:GetAttribute("type1"), "item", "Secure button must bind type1='item'")
-	AssertEq(ui.clickBtn:GetAttribute("item1"), "item:12210", "Secure button must target Roast Raptor item:12210")
+	AssertEq(ui.clickBtn:GetAttribute("item1"), "0 3", "Secure button must target Roast Raptor bag=0 slot=3 for C_Container.UseContainerItem")
 
 	-- Switch to "cheapest" mode -> selects Brilliant Smallfish (sellPrice=2, x18)
 	c.ns.db.foodMode = "cheapest"
@@ -629,7 +629,7 @@ Test("7. Optional Weapon Stone & Elixir tracking generates 1-click apply macro",
 	AssertEq(ui.clickBtn:GetAttribute("macrotext1"), "/use 0 2\n/use 16", "Macro uses bag 0 slot 2 onto main-hand slot 16")
 end)
 
-Test("8. Interactive bar tooltip, Shift+Drag, and /lp unlock disabling clickBtn mouse", function()
+Test("8. Interactive bar tooltip, Shift+Drag, and clickable 1-Click icon even while UNLOCKED", function()
 	local c = CreateEnv({
 		bagItems = {
 			[0] = {
@@ -643,20 +643,21 @@ Test("8. Interactive bar tooltip, Shift+Drag, and /lp unlock disabling clickBtn 
 	AssertEq(c.ns.db.locked, true, "HUD starts locked by default")
 	AssertEq(ui.frame:IsMouseEnabled(), true, "HUD bar keeps mouse enabled out of combat for hover tooltip & Shift+Drag")
 	AssertEq(ui.clickBtn:IsMouseEnabled(), true, "Locked HUD action icon accepts 1-Click")
+	AssertEq(ui.clickBtn:GetAttribute("type1"), "item", "Food action binds type1=item")
+	AssertEq(ui.clickBtn:GetAttribute("item1"), "0 1", "Food action binds exact 'bag slot' for C_Container.UseContainerItem")
 	-- Verify clickBtn is anchored directly to UIParent (zero anchor link to ui.frame/iconHolder!)
 	local _, relTo = ui.clickBtn:GetPoint(1)
 	AssertEq(relTo, c.env.UIParent, "clickBtn must anchor directly to UIParent so frame never taints in combat")
 
-	-- Unlock via /lp unlock: clickBtn yields mouse so icon area drags too!
+	-- Unlock via /lp unlock: clickBtn MUST stay clickable so Roast Raptor / Bag / /sit always work!
 	c.env.SlashCmdList.LEVELPULSE("unlock")
 	AssertEq(c.ns.db.locked, false, "/lp unlock sets locked=false")
-	AssertEq(ui.clickBtn:IsMouseEnabled(), false, "Unlocked HUD disables clickBtn mouse so dragging icon never consumes items")
+	AssertEq(ui.clickBtn:IsMouseEnabled(), true, "Unlocked HUD keeps clickBtn clickable so eating/bag/sit always works")
 	AssertEq(ui.tagRight:GetText(), "UNLOCKED", "HUD displays UNLOCKED badge while unlocked")
 
-	-- Lock again via /lp lock: restores 1-Click action icon
-	c.env.SlashCmdList.LEVELPULSE("lock")
-	AssertEq(c.ns.db.locked, true, "/lp lock sets locked=true")
-	AssertEq(ui.clickBtn:IsMouseEnabled(), true, "Re-locked HUD restores 1-Click action icon")
+	-- Clicking statusChip locks HUD back in 1 click
+	ui.statusChip._scripts.OnMouseUp(ui.statusChip, "LeftButton")
+	AssertEq(c.ns.db.locked, true, "Clicking UNLOCKED status badge locks HUD immediately")
 end)
 
 Test("9. Tooltip-driven XP% aura detection, unloaded tooltip retry safety, and explicit checklist/pause tags", function()
@@ -841,6 +842,142 @@ Test("12. DungeonJournal-style HUD renders 3-column metrics, 3 icon buff pills, 
 	AssertEq(ui.campPill.text:GetText(), "1h", "Camp pill shows 1h remaining")
 	AssertEq(ui.actionTray:IsShown(), false, "Action tray collapses when all buffs are active")
 	Assert(ui.grip ~= nil, "Corner resize grip is built")
+	AssertEq(ui.missingBonusCount, 0, "Zero missing bonuses when Food, 3/3 Bag, and Camp are active")
+	AssertEq(ui.fxRunning, false, "Zero-CPU idle: FX OnUpdate stays detached when all buffs are active")
+end)
+
+Test("13. Hollow icon border prevents Masque yellow-square bug, and missing bonuses drive non-flashing perimeter comet light", function()
+	local masqueCalled = false
+	local c = CreateEnv({
+		playerLevel = 27,
+		xp = 15000,
+		maxXP = 20000,
+		restedXP = 4800, -- 24% rested, just like live Student Fodder screenshot
+		bagItems = {
+			[0] = {
+				[1] = { itemID = 216619, name = "Student Fodder", minLevel = 1, itemLevel = 20, sellPrice = 0, count = 3 },
+			},
+		},
+	})
+	c.env.LibStub = function(lib)
+		if lib == "Masque" then
+			return {
+				Group = function()
+					return {
+						AddButton = function() masqueCalled = true end,
+					}
+				end,
+			}
+		end
+		return nil
+	end
+
+	local ui = c.ns:GetModule("UI")
+	ui:InitMasque()
+	ui:Refresh()
+
+	-- 1. No solid yellow square: Masque is bypassed on embedded callout icon & iconBorder is hollow 4-edge frame
+	AssertEq(masqueCalled, false, "Embedded callout icon must not register with Masque (prevents BACKGROUND demotion & Mask corruption)")
+	AssertEq(ui.masqued, false, "ui.masqued stays false")
+	AssertEq(#ui.iconBorder.edges, 4, "iconBorder uses 4 hollow 1px edges instead of a solid filled rectangle")
+	AssertEq(ui.topLine:GetText(), "Student Fodder", "Student Fodder action callout is shown")
+
+	-- 2. Missing Food / Bag / Camp slots show orbiting perimeter comets (zero alpha blinking!)
+	AssertEq(ui.foodPill.pulseState, "missing", "0 Food outdoors triggers 'missing' pill state")
+	AssertEq(ui.bagPill.pulseState, "missing", "Missing Sleeping Bag at lvl 27 triggers 'missing' pill state")
+	AssertEq(ui.campPill.pulseState, "missing", "Missing Camp buff outdoors triggers 'missing' pill state")
+	AssertEq(ui.missingBonusCount, 3, "All 3 tracked XP bonuses are flagged missing")
+	AssertEq(ui.tagRight:GetText(), "NO BUFFS", "Locked HUD with 0% XP bonus shows NO BUFFS warning badge")
+	AssertEq(ui.fxRunning, true, "Perimeter comet OnUpdate activates when bonuses are missing")
+	AssertEq(ui.foodPill.comet:IsShown(), true, "Missing Food pill displays ruby perimeter trail")
+	AssertEq(ui.foodPill.comet.spark:IsShown(), false, "Out-of-stock 0 Food hides star4 spark to distinguish from Ready")
+	AssertEq(ui.bagPill.comet:IsShown(), true, "Missing Bag pill displays perimeter trail")
+	AssertEq(ui.campPill.comet:IsShown(), true, "Missing Camp pill displays perimeter trail")
+	AssertEq(ui.iconComet:IsShown(), true, "Clickable Student Fodder icon displays perimeter comet")
+	AssertEq(ui.iconComet.spark:IsShown(), true, "Clickable Student Fodder icon shows bright star4 spark")
+
+	local _, _, _, x0, y0 = ui.foodPill.comet.beads[1]:GetPoint(1)
+	local a0 = ui.iconComet.spark._alpha
+	ui:StepEffects(0.45)
+	local _, _, _, x1, y1 = ui.foodPill.comet.beads[1]:GetPoint(1)
+	local a1 = ui.iconComet.spark._alpha
+	Assert(x1 ~= x0 or y1 ~= y0, "Perimeter comet travels around the missing buff pill border")
+	AssertEq(a1, a0, "Comet brightness stays 100% steady (zero flashing/blinking)")
+
+	-- 3. Gaining Well Fed hides ONLY the Food comet while Bag & Camp comets keep orbiting
+	c.SetAuras({
+		{ name = "Well Fed", spellId = 19705, expirationTime = 1000 + 900 },
+	})
+	ui:Refresh()
+	AssertEq(ui.foodPill.comet:IsShown(), false, "Active Food pill hides its perimeter comet")
+	AssertEq(ui.bagPill.comet:IsShown(), true, "Still-missing Bag pill keeps its perimeter comet")
+	AssertEq(ui.campPill.comet:IsShown(), true, "Still-missing Camp pill keeps its perimeter comet")
+
+	-- 4. Disabling visualEffects in Settings stops FX loop & hides comets immediately
+	c.ns.db.visualEffects = false
+	ui:Refresh()
+	AssertEq(ui.fxRunning, false, "Disabling visualEffects stops FX OnUpdate")
+	AssertEq(ui.bagPill.comet:IsShown(), false, "Disabling visualEffects hides Bag comet")
+	AssertEq(ui.iconComet:IsShown(), false, "Disabling visualEffects hides icon comet")
+
+	-- 5. Re-enable visualEffects, then gain all 3 buffs & finish Student Fodder -> FX auto-detaches (Zero-CPU idle)
+	c.ns.db.visualEffects = true
+	c.ns.db.trackStudentFodder = false
+	c.SetAuras({
+		{ name = "Well Fed", spellId = 19705, expirationTime = 1000 + 900 },
+		{ name = "Well-Rested", spellId = 436586, applications = 3, expirationTime = 1000 + 7200 },
+		{ name = "Camp Benefits", spellId = 1229741, expirationTime = 1000 + 3600 },
+	})
+	ui:Refresh()
+	ui:StepEffects(0.50)
+	AssertEq(ui.missingBonusCount, 0, "All bonuses active -> 0 missing")
+	AssertEq(ui.tagRight:GetText(), "+8% XP", "Header chip turns green +8% XP")
+	AssertEq(ui.fxFrame._scripts.OnUpdate, nil, "FX OnUpdate detaches automatically once all buffs are active")
+end)
+
+Test("14. 0 Food warns even in Inns (click opens Food Guide), and clicking Ready pills focuses Eat / Cozy Bag / /sit", function()
+	-- Part A: In an Inn with 0 food in bags -> 0 Food pill still shows out-of-stock ruby warning, click opens Food Guide
+	local cInn = CreateEnv({
+		isResting = true,
+		playerLevel = 28,
+		bagItems = {},
+	})
+	local uiInn = cInn.ns:GetModule("UI")
+	uiInn:Refresh()
+	AssertEq(uiInn.foodPill.pulseState, "missing", "0 Food out-of-stock warning stays visible even inside Inns/Cities")
+	AssertEq(uiInn.foodPill.comet.spark:IsShown(), false, "0 Food out-of-stock hides star4 spark")
+	uiInn.foodPill._scripts.OnMouseUp(uiInn.foodPill, "LeftButton")
+	AssertEq(uiInn.foodDrawer:IsShown(), true, "Clicking 0 Food pill opens Recommended Food Guide window")
+
+	-- Part B: Outdoors (unlocked!) with Roast Raptor + Cozy Sleeping Bag -> clicking Bag pill switches 1-click icon to Bag; nearby campfire binds /sit
+	local cOut = CreateEnv({
+		playerLevel = 28,
+		bagItems = {
+			[0] = {
+				[1] = { itemID = 12210, name = "Roast Raptor", minLevel = 25, itemLevel = 35, sellPrice = 50, count = 5,
+					tooltip = { "Well Fed: +5% experience" } },
+				[2] = { itemID = 211527, name = "Cozy Sleeping Bag", minLevel = 14, itemLevel = 20, sellPrice = 0, count = 1 },
+			},
+		},
+	})
+	cOut.ns.db.locked = false -- Even when UNLOCKED, 1-click icon MUST work!
+	local uiOut = cOut.ns:GetModule("UI")
+	uiOut:Refresh()
+	AssertEq(uiOut.topLine:GetText(), "Roast Raptor", "Roast Raptor is initial 1-click prompt")
+	AssertEq(uiOut.clickBtn:IsMouseEnabled(), true, "Roast Raptor icon is clickable even when UNLOCKED")
+	AssertEq(uiOut.clickBtn:GetAttribute("type1"), "item", "Roast Raptor binds type1=item")
+	AssertEq(uiOut.clickBtn:GetAttribute("item1"), "0 1", "Roast Raptor binds bag 0 slot 1")
+
+	-- Click [Ready] Bag pill -> switches 1-click icon directly to Cozy Sleeping Bag!
+	uiOut.bagPill._scripts.OnMouseUp(uiOut.bagPill, "LeftButton")
+	AssertEq(uiOut.topLine:GetText(), "Cozy Sleeping Bag", "Clicking Ready Bag pill focuses Cozy Sleeping Bag")
+	AssertEq(uiOut.clickBtn:GetAttribute("item1"), "0 2", "Cozy Sleeping Bag binds bag 0 slot 2")
+
+	-- Walk near an active Campfire -> click Camp pill / auto-priority binds 1-click /sit macro!
+	cOut.SetAuras({ { name = "Campfire Nearby", spellId = 1283391 } })
+	uiOut.campPill._scripts.OnMouseUp(uiOut.campPill, "LeftButton")
+	AssertEq(uiOut.clickBtn:GetAttribute("type1"), "macro", "Campfire nearby binds type1=macro")
+	AssertEq(uiOut.clickBtn:GetAttribute("macrotext1"), "/sit", "Campfire nearby binds /sit macro")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

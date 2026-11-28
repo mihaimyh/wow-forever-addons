@@ -15,6 +15,7 @@ local UITheme = {
 	BORDER_READY = { 0.32, 0.66, 0.26, 1.00 },
 	BORDER_WARN  = { 0.78, 0.50, 0.16, 1.00 },
 	BORDER_CAMP  = { 0.82, 0.44, 0.16, 1.00 },
+	BORDER_MISS  = { 0.86, 0.35, 0.24, 1.00 },
 
 	BG_TRACKER   = { 0.068, 0.062, 0.054, 0.93 },
 	BG_HEADER    = { 0.140, 0.100, 0.055, 0.94 },
@@ -25,6 +26,7 @@ local UITheme = {
 	BG_PILL      = { 0.115, 0.105, 0.095, 0.94 },
 	BG_PILL_OK   = { 0.080, 0.170, 0.075, 0.95 },
 	BG_PILL_WARN = { 0.210, 0.135, 0.055, 0.95 },
+	BG_PILL_MISS = { 0.210, 0.082, 0.062, 0.95 },
 	BG_ACTION    = { 0.200, 0.135, 0.055, 0.96 },
 
 	IVORY        = { 0.96, 0.94, 0.89 },
@@ -32,6 +34,7 @@ local UITheme = {
 	MUTED        = { 0.72, 0.67, 0.58 },
 	READY        = { 0.42, 0.94, 0.42 },
 	WARN         = { 1.00, 0.68, 0.22 },
+	MISS         = { 1.00, 0.50, 0.38 },
 	RESTED       = { 0.38, 0.74, 1.00 },
 	CAMP         = { 1.00, 0.58, 0.24 },
 	TRACK        = { 0.02, 0.02, 0.03, 0.85 },
@@ -43,6 +46,7 @@ local UITheme = {
 	BORDER_DIALOG  = "Interface\\DialogFrame\\UI-DialogBox-Border",
 	STATUSBAR_TEX  = "Interface\\TargetingFrame\\UI-StatusBar",
 	QUEST_HL       = "Interface\\QuestFrame\\UI-QuestTitleHighlight",
+	SPARK_TEX      = "Interface\\Cooldown\\star4",
 
 	-- HUD dimensions (compact RunTracker-style card + expandable 1-Click action tray)
 	PILL_W   = 288,
@@ -215,6 +219,223 @@ function UITheme.StylePageArrow(button, isLeft)
 	if button.SetHighlightTexture then
 		button:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
 	end
+end
+
+function UITheme.CreateHollowBorder(parent, thickness)
+	local px = thickness or 1
+	local holder = { edges = {} }
+	local top = parent:CreateTexture(nil, "OVERLAY", nil, 2)
+	top:SetTexture(UITheme.SOLID)
+	top:SetPoint("TOPLEFT", -px, px)
+	top:SetPoint("TOPRIGHT", px, px)
+	UITheme.SetPixelHeight(top, px)
+
+	local bot = parent:CreateTexture(nil, "OVERLAY", nil, 2)
+	bot:SetTexture(UITheme.SOLID)
+	bot:SetPoint("BOTTOMLEFT", -px, -px)
+	bot:SetPoint("BOTTOMRIGHT", px, -px)
+	UITheme.SetPixelHeight(bot, px)
+
+	local left = parent:CreateTexture(nil, "OVERLAY", nil, 2)
+	left:SetTexture(UITheme.SOLID)
+	left:SetPoint("TOPLEFT", -px, 0)
+	left:SetPoint("BOTTOMLEFT", -px, 0)
+	UITheme.SetPixelWidth(left, px)
+
+	local right = parent:CreateTexture(nil, "OVERLAY", nil, 2)
+	right:SetTexture(UITheme.SOLID)
+	right:SetPoint("TOPRIGHT", px, 0)
+	right:SetPoint("BOTTOMRIGHT", px, 0)
+	UITheme.SetPixelWidth(right, px)
+
+	holder.edges = { top, bot, left, right }
+
+	function holder:SetColorTexture(r, g, b, a)
+		local alpha = a or 1
+		for _, e in ipairs(self.edges) do
+			e:SetColorTexture(r, g, b, alpha)
+		end
+	end
+
+	function holder:SetAlpha(a)
+		for _, e in ipairs(self.edges) do
+			e:SetAlpha(a)
+		end
+	end
+
+	return holder
+end
+
+-------------------------------------------------------------------------------
+-- Smooth Perimeter Comet ("Lumină care merge de jur împrejur")
+--   Constant-brightness luminous ribbon + soft star4 spark head that glides
+--   clockwise at constant pixel speed along a rounded-rectangle border track.
+--   Zero alpha pulsing / zero flashing; uses sub-pixel positioning for 144Hz silk.
+-------------------------------------------------------------------------------
+function UITheme.CreatePerimeterComet(parent, width, height, opts)
+	opts = opts or {}
+	local inset = opts.inset or 1.0
+	local maxR = math.min((width * 0.5) - inset - 0.5, (height * 0.5) - inset - 0.5)
+	local radius = math.max(0.5, math.min(opts.radius or 3.0, maxR))
+	local hx = math.max(0, (width * 0.5) - inset - radius)
+	local hy = math.max(0, (height * 0.5) - inset - radius)
+
+	local Lx = 2 * hx
+	local Ly = 2 * hy
+	local HALF_PI = 0.5 * math.pi
+	local PI = math.pi
+	local Lc = HALF_PI * radius
+	local perimeter = math.max(1, (2 * Lx) + (2 * Ly) + (4 * Lc))
+
+	local s1 = Lx
+	local s2 = s1 + Lc
+	local s3 = s2 + Ly
+	local s4 = s3 + Lc
+	local s5 = s4 + Lx
+	local s6 = s5 + Lc
+	local s7 = s6 + Ly
+
+	local function SamplePerimeter(rawS)
+		local s = rawS % perimeter
+		if s < s1 then
+			return -hx + s, hy + radius
+		elseif s < s2 then
+			local a = HALF_PI - ((s - s1) / radius)
+			return hx + radius * math.cos(a), hy + radius * math.sin(a)
+		elseif s < s3 then
+			return hx + radius, hy - (s - s2)
+		elseif s < s4 then
+			local a = -((s - s3) / radius)
+			return hx + radius * math.cos(a), -hy + radius * math.sin(a)
+		elseif s < s5 then
+			return hx - (s - s4), -(hy + radius)
+		elseif s < s6 then
+			local a = -HALF_PI - ((s - s5) / radius)
+			return -hx + radius * math.cos(a), -hy + radius * math.sin(a)
+		elseif s < s7 then
+			return -(hx + radius), -hy + (s - s6)
+		else
+			local a = PI - ((s - s7) / radius)
+			return -hx + radius * math.cos(a), hy + radius * math.sin(a)
+		end
+	end
+
+	local beadCount = opts.beads or 18
+	local stepPx = opts.step or 2.2
+	local sparkSize = opts.sparkSize or 11
+
+	local comet = {
+		beads = {},
+		weights = {},
+		perimeter = perimeter,
+		dist = 0,
+		shown = false,
+		sparkEnabled = true,
+	}
+
+	local function PrepSmoothAdditive(tex)
+		if tex.SetBlendMode then tex:SetBlendMode("ADD") end
+		if tex.SetSnapToPixelGrid then tex:SetSnapToPixelGrid(false) end
+		if tex.SetTexelSnappingBias then tex:SetTexelSnappingBias(0) end
+	end
+
+	for i = 1, beadCount do
+		local t = (beadCount > 1) and ((i - 1) / (beadCount - 1)) or 0
+		local bead = parent:CreateTexture(nil, "OVERLAY", nil, 4)
+		bead:SetTexture(UITheme.SOLID)
+		PrepSmoothAdditive(bead)
+		local sz = 2.6 - (1.2 * t)
+		bead:SetSize(sz, sz)
+		bead:SetPoint("CENTER", parent, "CENTER", 0, 0)
+		bead:Hide()
+		comet.beads[i] = bead
+		comet.weights[i] = 0.80 * ((1 - t) ^ 2.0)
+	end
+
+	local spark = parent:CreateTexture(nil, "OVERLAY", nil, 5)
+	spark:SetTexture(UITheme.SPARK_TEX)
+	PrepSmoothAdditive(spark)
+	spark:SetSize(sparkSize, sparkSize)
+	spark:SetPoint("CENTER", parent, "CENTER", 0, 0)
+	spark:Hide()
+	comet.spark = spark
+
+	function comet:SetColor(r, g, b)
+		if self.r == r and self.g == g and self.b == b then return end
+		self.r, self.g, self.b = r, g, b
+		local n = #self.beads
+		for i = 1, n do
+			local t = (n > 1) and ((i - 1) / (n - 1)) or 0
+			local whiten = ((1 - t) ^ 3) * 0.65
+			local cr = r + (1.00 - r) * whiten
+			local cg = g + (0.97 - g) * whiten
+			local cb = b + (0.88 - b) * whiten
+			self.beads[i]:SetColorTexture(cr, cg, cb, self.weights[i])
+		end
+		local hr = r + (1.00 - r) * 0.55
+		local hg = g + (0.97 - g) * 0.55
+		local hb = b + (0.88 - b) * 0.55
+		if self.spark.SetVertexColor then
+			self.spark:SetVertexColor(hr, hg, hb, 1)
+		end
+		self.spark:SetAlpha(0.85)
+	end
+
+	function comet:SetDistance(distPx)
+		self.dist = distPx % self.perimeter
+		local hx0, hy0 = SamplePerimeter(self.dist)
+		self.spark:SetPoint("CENTER", parent, "CENTER", hx0, hy0)
+		if self.spark.SetRotation then
+			self.spark:SetRotation(-self.dist * 0.06)
+		end
+		for i = 1, #self.beads do
+			local bx, by = SamplePerimeter(self.dist - ((i - 1) * stepPx))
+			self.beads[i]:SetPoint("CENTER", parent, "CENTER", bx, by)
+		end
+	end
+
+	function comet:Step(dt, speedPxPerSec)
+		self:SetDistance((self.dist or 0) + (dt * (speedPxPerSec or 88)))
+	end
+
+	function comet:SetSparkShown(flag)
+		local want = (flag ~= false)
+		if self.sparkEnabled == want then return end
+		self.sparkEnabled = want
+		if self.shown then
+			if want then self.spark:Show() else self.spark:Hide() end
+		end
+	end
+
+	function comet:Show()
+		if self.shown then return end
+		self.shown = true
+		if self.sparkEnabled then
+			self.spark:Show()
+		else
+			self.spark:Hide()
+		end
+		for i = 1, #self.beads do
+			self.beads[i]:Show()
+		end
+	end
+
+	function comet:Hide()
+		if not self.shown then return end
+		self.shown = false
+		self.spark:Hide()
+		for i = 1, #self.beads do
+			self.beads[i]:Hide()
+		end
+	end
+
+	function comet:IsShown()
+		return self.shown
+	end
+
+	comet:SetColor(UITheme.GOLD_BRIGHT[1], UITheme.GOLD_BRIGHT[2], UITheme.GOLD_BRIGHT[3])
+	comet:SetDistance(0)
+	return comet
 end
 
 function UITheme.FmtDuration(seconds)

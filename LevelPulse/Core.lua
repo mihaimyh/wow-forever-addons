@@ -26,6 +26,7 @@ local DEFAULTS = {
 	trackWeaponStones = false,   -- opt-in: suggest Sharpening / Weightstones carried in bags
 	readySound = true,           -- subtle chime when eating / camping / 3/3 sleeping bag completes
 	promptSound = false,         -- optional sound when a new XP buff becomes missing
+	visualEffects = true,        -- procedural glow & pulse effects when XP bonuses are missing
 	forceAtMaxLevel = false,     -- allow testing HUD at level 60
 	position = { point = "TOP", relativePoint = "TOP", x = 0, y = -110 },
 }
