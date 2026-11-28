@@ -2,6 +2,14 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.2.1] - 2026-11-29
+
+### Fixed
+- **Friendly target Blessing tracking & Forever surnames**: stopped storing the volatile `"target"` unit token in `castBuffedByUnit` / `buffSkipUntil` so buffing one friendly player no longer skips scanning the next friendly player for 10 seconds, added Forever surname matching (`First Surname` ↔ `First`), and rejected stale `lastClickedBuff` matches.
+- **Out-of-combat Seal & Consecration gating**: stopped recommending combat Seals, twists, and `Consecration` out of combat when no hostile target is selected, and gated `SEAL <3s` warning borders to combat or hostile targets.
+- **Friendly target HUD state**: out-of-combat friendly targets already covered by Paladin blessings now display `Target buffed` / `Blessings active` (or `Friendly target`) with click-to-cast disarmed instead of falling back to passive Seal display, while keeping dead enemy corpses, neutral NPCs, and self-targets excluded.
+- **Nameplate Mode combat taint**: anchored `clickBtn` strictly to `UIParent` via `UI:SyncClickBtnAnchor()` instead of `btn:SetAllPoints(main)`, eliminating `Frame:Hide()` `ADDON_ACTION_BLOCKED` entries in `taint.log`.
+
 ## [2.2.0] - 2026-11-26
 
 ### Added

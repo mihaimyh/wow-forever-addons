@@ -252,7 +252,10 @@ local function CreateEnv(opts)
 	function env.UnitLevel() return opts.playerLevel or 20 end
 	function env.UnitName() return targetExists and "Test Mob" or nil end
 	function env.UnitIsDeadOrGhost() return false end
-	function env.UnitExists(u) return u == "target" and targetExists or true end
+	function env.UnitExists(u)
+		if u == "target" then return targetExists end
+		return true
+	end
 	local nameplates = opts.nameplates or {}
 	function env.UnitCanAttack(_, u)
 		if u == "target" then return targetExists and targetHostile end
@@ -3738,6 +3741,290 @@ Test("81. PvP firewall: Level 60 Unsealed Wrath Paladin with fast weapon never l
 	local cur = pq:Evaluate()
 	Assert(cur ~= "Seal of Fury" and cur ~= "Seal of Righteousness", "PvP rotation must NEVER twist into PvE secondary seals, got: " .. tostring(cur))
 	AssertEq(cur, "Hammer of Justice", "PvP Stun Combo remains 100% intact")
+end)
+
+local function CreateFriendlyTargetTestEnv(opts)
+	opts = opts or {}
+	local state = {
+		targetExists = opts.targetExists ~= false,
+		targetHostile = opts.targetHostile == true,
+		targetFriend = opts.targetFriend,
+		targetIsSelf = opts.targetIsSelf == true,
+		targetIsPlayer = opts.targetIsPlayer,
+		targetName = opts.targetName or "Dahl",
+		targetGuid = opts.targetGuid or "Player-1-AAAA",
+		targetClass = opts.targetClass or "WARRIOR",
+		targetClassName = opts.targetClassName or "Warrior",
+		targetPowerType = opts.targetPowerType,
+		playerName = opts.playerName or "Mormant Sfintit",
+		playerAuras = opts.playerAuras or {
+			{ name = "Blessing of Kings", spellId = 20217, sourceUnit = "player", expirationTime = 4000 },
+			{ name = "Retribution Aura", spellId = 7294, sourceUnit = "player", expirationTime = 0 },
+		},
+		targetAuras = opts.targetAuras or {},
+	}
+	if state.targetPowerType == nil then
+		state.targetPowerType = (state.targetClass == "MAGE") and 0 or 1
+	end
+	if state.targetFriend == nil then
+		state.targetFriend = not state.targetHostile
+	end
+	if state.targetIsPlayer == nil then
+		state.targetIsPlayer = not state.targetHostile
+	end
+
+	local c = CreateEnv({
+		inCombat = false,
+		weaponSpeed = opts.weaponSpeed or 3.40,
+		knownSpells = opts.knownSpells or {
+			["Blessing of Kings"] = 20217,
+			["Blessing of Might"] = 19834,
+			["Blessing of Wisdom"] = 19850,
+			["Retribution Aura"] = 7294,
+			["Seal of Command"] = 20375,
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+		},
+		usableSpells = opts.usableSpells or {
+			["Blessing of Kings"] = true,
+			["Blessing of Might"] = true,
+			["Blessing of Wisdom"] = true,
+			["Retribution Aura"] = true,
+			["Seal of Command"] = true,
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+		},
+	})
+	if opts.visibility then c.ns.db.visibility = opts.visibility end
+	c.env.IsInGroup = function() return false end
+	c.env.UnitExists = function(u)
+		if u == "target" then return state.targetExists end
+		return true
+	end
+	c.env.UnitCanAttack = function(_, u)
+		return u == "target" and state.targetExists and state.targetHostile
+	end
+	c.env.UnitIsPlayer = function(u)
+		return u == "target" and state.targetIsPlayer
+	end
+	c.env.UnitIsFriend = function(_, u)
+		if u == "target" then return state.targetFriend end
+		return true
+	end
+	c.env.UnitIsConnected = function() return true end
+	c.env.UnitIsDeadOrGhost = function() return false end
+	c.env.UnitIsUnit = function(a, b)
+		if state.targetIsSelf and ((a == "target" and b == "player") or (a == "player" and b == "target")) then
+			return true
+		end
+		return a == b
+	end
+	c.env.UnitClass = function(u)
+		if u == "target" and not state.targetIsSelf then
+			return state.targetClassName, state.targetClass
+		end
+		return "Paladin", "PALADIN"
+	end
+	c.env.UnitPowerType = function() return state.targetPowerType end
+	c.env.UnitName = function(u)
+		if u == "target" and not state.targetIsSelf then return state.targetName end
+		return state.playerName
+	end
+	c.env.UnitGUID = function(u)
+		if u == "target" and not state.targetIsSelf then return state.targetGuid end
+		return "Player-1-SELF"
+	end
+	c.env.C_Spell.IsSpellInRange = function() return true end
+	c.env.C_UnitAuras.GetAuraDataByIndex = function(u, idx)
+		if u == "player" then return state.playerAuras[idx] end
+		if u == "target" then return state.targetAuras[idx] end
+		return nil
+	end
+	return c, state
+end
+
+Test("82. Buffing friendly target A does not skip friendly target B via volatile 'target' unit token and handles Forever surnames", function()
+	local c, s = CreateFriendlyTargetTestEnv({
+		targetName = "Dahl",
+		targetGuid = "Player-1-AAAA",
+	})
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	local ui = c.ns:GetModule("UI")
+	tracker:RefreshSeal()
+	ui:Refresh()
+
+	local spell, unit, unitName = tracker:GetMissingTargetBlessing()
+	AssertEq(spell, "Blessing of Kings", "Friendly target Dahl missing Kings gets Blessing of Kings")
+	AssertEq(unit, "target", "Unit is target")
+	AssertEq(unitName, "Dahl", "Name is Dahl")
+
+	-- Simulate clicking HUD & casting with Forever surname in UNIT_SPELLCAST_SENT
+	tracker:NoteBuffClick("target", "Dahl", "Blessing of Kings")
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Dahl Licious", "c1", 20217)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "c1", 20217)
+	AssertEq(tracker.castBuffedByUnit["target"], nil, "Volatile 'target' token must never be stored in castBuffedByUnit")
+
+	-- Switch immediately (< 10s) to friendly target B (Anjoyek) with no buffs -> must prompt Blessing of Kings!
+	c.Advance(2.0)
+	s.targetName = "Anjoyek"
+	s.targetGuid = "Player-1-BBBB"
+	s.targetAuras = {}
+	c.Fire("PLAYER_TARGET_CHANGED")
+
+	local spellB, _, nameB = tracker:GetMissingTargetBlessing()
+	AssertEq(spellB, "Blessing of Kings", "Switching to unbuffed Anjoyek within 10s must still suggest Blessing of Kings")
+	AssertEq(nameB, "Anjoyek", "Suggested target name must be Anjoyek")
+
+	-- Switch back to Dahl (even before aura sync) -> recognized as buffed via castBuffedByName ("Dahl")
+	s.targetName = "Dahl"
+	s.targetGuid = "Player-1-AAAA"
+	c.Fire("PLAYER_TARGET_CHANGED")
+	AssertEq(tracker:GetMissingTargetBlessing(), nil, "Switching back to Dahl must recognize him as already buffed via castBuffedByName")
+	AssertEq(tracker:IsTargetBuffCovered(), true, "Dahl must be marked targetBuffCovered")
+end)
+
+Test("83. Friendly target with other Paladins' blessings never recommends Seal of Command, shows Target buffed, and disarms clickBtn", function()
+	local c, s = CreateFriendlyTargetTestEnv({
+		visibility = "always",
+		targetName = "Nukerizer",
+		targetClass = "MAGE",
+		targetClassName = "Mage",
+		targetAuras = {
+			{ name = "Blessing of Kings", spellId = 20217, sourceUnit = "other", expirationTime = 4000 },
+			{ name = "Blessing of Wisdom", spellId = 19850, sourceUnit = "other", expirationTime = 4000 },
+			{ name = "Blessing of Might", spellId = 19834, sourceUnit = "other", expirationTime = 4000 },
+		},
+	})
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	local pq = c.ns:GetModule("PriorityQueue")
+	local ui = c.ns:GetModule("UI")
+	local attrs = {}
+	ui.clickBtn.SetAttribute = function(_, k, v) attrs[k] = v end
+
+	-- 1. Friendly Mage already buffed by other Paladins, player has NO seal -> must NOT recommend Seal of Command
+	tracker:RefreshSeal()
+	AssertEq(pq:Evaluate(), nil, "Friendly target out of combat must not recommend Seal of Command")
+	ui:Refresh()
+	AssertEq(ui.label:GetText(), "Target buffed", "HUD label must show Target buffed")
+	AssertEq(ui.status:GetText(), "Blessings active", "HUD status must show Blessings active")
+	AssertEq(attrs.spell, nil, "clickBtn must be disarmed when targeting already-buffed friendly player")
+
+	-- 2. Player has Seal of Command active (5.4s left, then 2.0s left) while targeting friendly Mage -> must NOT show Active 5.4s or SEAL 2.0s
+	s.playerAuras[3] = { name = "Seal of Command", spellId = 20375, sourceUnit = "player", expirationTime = c.env.GetTime() + 5.4 }
+	tracker:RefreshSeal()
+	ui:Refresh()
+	AssertEq(ui.label:GetText(), "Target buffed", "Friendly target with active Seal on player must still show Target buffed, not Seal of Command")
+	AssertEq(ui.status:GetText(), "Blessings active", "Status must stay Blessings active, not Active 5.4s")
+
+	c.Advance(3.4) -- 2.0s left on Seal
+	tracker:RefreshSeal()
+	ui:Refresh()
+	Assert(ui.status:GetText() ~= "SEAL 2.0s", "Must not flash SEAL 2.0s warning on friendly target")
+
+	-- 3. Idle out of combat with no target and no Seal -> must NOT recommend Seal of Command
+	s.targetExists = false
+	s.playerAuras[3] = nil
+	tracker:RefreshSeal()
+	AssertEq(pq:Evaluate(), nil, "Idle out of combat with no target and no Seal must not recommend Seal of Command")
+
+	-- 4. Targeting a hostile mob out of combat still recommends the opener Seal
+	s.targetExists = true
+	s.targetHostile = true
+	s.targetFriend = false
+	s.targetIsPlayer = false
+	c.Fire("PLAYER_TARGET_CHANGED")
+	AssertEq(pq:Evaluate(), "Seal of Command", "Targeting a hostile mob out of combat must still recommend Seal of Command opener")
+end)
+
+Test("84. clickBtn anchors strictly to UIParent (never main/frame) and SyncClickBtnAnchor tracks position/scale out of combat", function()
+	local c = CreateEnv({
+		inCombat = false,
+		targetExists = false,
+		knownSpells = {
+			["Blessing of Kings"] = 20217,
+			["Retribution Aura"] = 7294,
+		},
+		usableSpells = {
+			["Blessing of Kings"] = true,
+			["Retribution Aura"] = true,
+		},
+		playerAuras = {},
+	})
+	local ui = c.ns:GetModule("UI")
+	ui.main.GetCenter = function() return 420, 310 end
+	ui.main.GetSize = function() return 44, 44 end
+
+	c.ns.db.scale = 1.25
+	ui:ApplyScale()
+	ui:Refresh()
+
+	local point, relTo, relPoint, x, y = ui.clickBtn:GetPoint(1)
+	AssertEq(point, "CENTER", "clickBtn anchor point must be CENTER")
+	AssertEq(relTo, c.env.UIParent, "clickBtn must anchor to UIParent, never to main or frame")
+	AssertEq(relPoint, "BOTTOMLEFT", "clickBtn relativePoint must be BOTTOMLEFT")
+	AssertEq(x, 420, "clickBtn X coordinate must match main center")
+	AssertEq(y, 310, "clickBtn Y coordinate must match main center")
+	AssertEq(ui.clickBtn:GetScale(), 1.25, "clickBtn scale must match frame scale")
+	Assert(relTo ~= ui.main and relTo ~= ui.frame, "clickBtn must never anchor to main or frame")
+end)
+
+Test("85. Manual Forever-surname Blessing casts, stale click rejection, and non-friendly/self target HUD classification", function()
+	-- 1. Manual keybind cast (no HUD click, no suggestion) with Forever surname in UNIT_SPELLCAST_SENT
+	local c, s = CreateFriendlyTargetTestEnv({
+		visibility = "always",
+		targetName = "Dahl",
+		targetGuid = "Player-1-AAAA",
+		playerName = "Mormant",
+	})
+	local tracker = c.ns:GetModule("CombatTracker")
+	local ui = c.ns:GetModule("UI")
+	tracker:RefreshSeal()
+
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Dahl Licious", "m1", 20217)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "m1", 20217)
+	AssertEq(tracker:GetMissingTargetBlessing(), nil, "Manual keybind cast with Forever surname must mark Dahl buffed")
+	AssertEq(tracker:ResolveClassForTargetName("Dahl Licious"), "WARRIOR", "ResolveClassForTargetName must match Forever surname")
+
+	-- Forever surname on self-cast marks player's own blessing active
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Mormant Sfintit", "m2", 19834)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "m2", 19834)
+	Assert(tracker.ownBlessings and tracker.ownBlessings["Blessing of Might"] == true, "Self-cast with Forever surname must update ownBlessings")
+
+	-- 2. Stale lastClickedBuff on Player A (failed click) followed by manual cast on Player B must NOT mark Player A buffed
+	s.targetName = "Anjoyek"
+	s.targetGuid = "Player-1-BBBB"
+	c.Fire("PLAYER_TARGET_CHANGED")
+	tracker:NoteBuffClick("target", "Anjoyek", "Blessing of Kings")
+	c.Advance(0.5)
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Thrall Doomhammer", "m3", 20217)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "m3", 20217)
+	local spellA, _, nameA = tracker:GetMissingTargetBlessing()
+	AssertEq(spellA, "Blessing of Kings", "Failed click on Anjoyek followed by cast on Thrall must NOT mark Anjoyek buffed")
+	AssertEq(nameA, "Anjoyek", "Anjoyek must still be suggested")
+
+	-- 3. Dead enemy corpse / neutral unattackable NPC / self target must NOT show 'Friendly target' and keeps passive seal display
+	s.playerAuras[3] = { name = "Seal of Command", spellId = 20375, sourceUnit = "player", expirationTime = c.env.GetTime() + 12.0 }
+	tracker:RefreshSeal()
+
+	-- Dead enemy corpse / neutral unattackable NPC (UnitIsFriend == false, UnitCanAttack == false)
+	s.targetExists = true
+	s.targetHostile = false
+	s.targetFriend = false
+	s.targetIsPlayer = false
+	c.Fire("PLAYER_TARGET_CHANGED")
+	ui:Refresh()
+	Assert(ui.label:GetText() ~= "Friendly target", "Non-friendly/corpse target must not show Friendly target")
+	Assert(ui.status:GetText():find("^Active") ~= nil, "Non-friendly out-of-combat target must keep passive seal Active status, got: " .. tostring(ui.status:GetText()))
+
+	-- Self target (UnitIsUnit("target", "player") == true)
+	s.targetFriend = true
+	s.targetIsSelf = true
+	c.Fire("PLAYER_TARGET_CHANGED")
+	ui:Refresh()
+	Assert(ui.label:GetText() ~= "Friendly target", "Targeting self must not show Friendly target")
+	Assert(ui.status:GetText():find("^Active") ~= nil, "Targeting self must keep passive seal Active status, got: " .. tostring(ui.status:GetText()))
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

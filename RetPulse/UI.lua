@@ -170,6 +170,7 @@ function UI:OnLogin()
 		self.combatFlag = false
 		self.consecutiveErrors = 0
 		self:Refresh()
+		self:SyncClickBtnAnchor()
 	end)
 	ns:On("PLAYER_TARGET_CHANGED", function()
 		self.consecutiveErrors = 0
@@ -185,7 +186,9 @@ function UI:OnLogin()
 		if unit == "player" then self:UpdateManaBar() end
 	end)
 	ns:On("UNIT_AURA", function(_, unit)
-		if unit == "player" and not InCombatLockdown() then self:Refresh() end
+		if not InCombatLockdown() and ns.IsReadable(unit) and (unit == "player" or unit == "target") then
+			self:Refresh()
+		end
 	end)
 	ns:On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit)
 		if unit == "player" and not InCombatLockdown() then self:Refresh() end
@@ -654,6 +657,7 @@ function UI:SetTrackerVisible(visible)
 
 	SetPixelHeight(self.frame, visible and PANEL_H or PANEL_H_COMPACT)
 	self:LayoutMidband()
+	self:SyncClickBtnAnchor()
 end
 
 function UI:Refresh()
@@ -683,13 +687,40 @@ function UI:ShouldBeVisible(db, inCombat, hasHostile, placing)
 	return db.showOutOfCombat or inCombat or hasHostile
 end
 
--- Click-to-cast: a secure button anchored over the main icon, parented to
--- UIParent (NEVER to main/frame, otherwise main:SetScale() in StepAnimations
--- and frame:Show/Hide become protected in combat and trigger taint blocks).
+-- Click-to-cast: a secure button placed over the main icon, parented AND
+-- anchored to UIParent (NEVER to main/frame, otherwise main:SetScale() in
+-- StepAnimations and frame:Hide()/Show() become protected in combat and trigger
+-- taint blocks when switching to Nameplate Mode).
+function UI:SyncClickBtnAnchor()
+	local btn = self.clickBtn
+	if not btn or not self.main or not self.frame or InCombatLockdown() then return end
+
+	if self.frame.GetScale and btn.SetScale then
+		local okS, scale = pcall(self.frame.GetScale, self.frame)
+		if okS and ns.IsReadable(scale) and type(scale) == "number" and scale > 0 then
+			pcall(btn.SetScale, btn, scale)
+		end
+	end
+
+	if self.main.GetCenter and self.main.GetSize then
+		local okC, cx, cy = pcall(self.main.GetCenter, self.main)
+		local okSz, w, h = pcall(self.main.GetSize, self.main)
+		if okC and ns.IsReadable(cx) and ns.IsReadable(cy)
+			and type(cx) == "number" and type(cy) == "number"
+			and okSz and ns.IsReadable(w) and ns.IsReadable(h)
+			and type(w) == "number" and type(h) == "number" and w > 0 and h > 0 then
+			btn:ClearAllPoints()
+			btn:SetSize(w, h)
+			btn:SetPoint("CENTER", UIParent, "BOTTOMLEFT", cx, cy)
+		end
+	end
+end
+
 function UI:BuildClickCast(frame, main, cooldown)
 	local ok, btn = pcall(CreateFrame, "Button", nil, UIParent, "SecureActionButtonTemplate")
 	if not ok or not btn then return end
-	btn:SetAllPoints(main)
+	SetPixelSize(btn, MAIN_SIZE, MAIN_SIZE)
+	btn:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
 	if frame.GetFrameStrata then btn:SetFrameStrata(frame:GetFrameStrata()) end
 	btn:SetFrameLevel(cooldown:GetFrameLevel() + 4)
 	btn:RegisterForClicks("LeftButtonDown", "LeftButtonUp")
@@ -728,6 +759,7 @@ function UI:BuildClickCast(frame, main, cooldown)
 		pcall(RegisterStateDriver, btn, "visibility", "[combat] hide; show")
 	end
 	self.clickBtn = btn
+	self:SyncClickBtnAnchor()
 end
 
 -- Compact nameplate widget: main icon (34x34) + tiny NEXT icon (22x22) to its
@@ -942,6 +974,9 @@ function UI:UpdateClickCast(spell, targetUnit, targetName)
 	end
 	self.clickUnitName = want and targetName or nil
 	local active = (want ~= nil) and (self.frame and self.frame.IsShown and self.frame:IsShown() ~= false)
+	if active then
+		self:SyncClickBtnAnchor()
+	end
 	if btn.EnableMouse then
 		btn:EnableMouse(active and true or false)
 	end
@@ -1082,7 +1117,11 @@ function UI:RefreshInner()
 			self:UpdateClickCast(current, missingGroupSpell and missingGroupUnit or nil, missingGroupSpell and missingGroupName or nil)
 		end
 	end
-	if not displayName and not queue.hasTarget then
+	local isFriendlyOther = (not inCombat) and (not hasHostile)
+		and (ns.SafeBool(UnitExists, "target") == true)
+		and (not UnitIsFriend or ns.SafeBool(UnitIsFriend, "player", "target") == true)
+		and (not UnitIsUnit or ns.SafeBool(UnitIsUnit, "target", "player") == false)
+	if not displayName and not queue.hasTarget and not isFriendlyOther then
 		displayName = tracker:GetActiveSeal()
 	end
 
@@ -1127,12 +1166,19 @@ function UI:RefreshInner()
 
 	local activeSeal = tracker:GetActiveSeal()
 	local ready = trackerOn and (current ~= nil) and (current == queue.current) and queue:IsTwistReady(trackerOn) or false
-	local warnSeal = activeSeal ~= nil and sealLeft ~= nil and sealLeft <= 3
+	local warnSeal = (inCombat or hasHostile) and activeSeal ~= nil and sealLeft ~= nil and sealLeft <= 3
+	local targetBuffCovered = tracker and tracker.IsTargetBuffCovered and tracker:IsTargetBuffCovered() or false
 
 	if current then
 		self.label:SetText(SpellName(current))
 	elseif displayName then
 		self.label:SetText(SpellName(displayName))
+	elseif isFriendlyOther then
+		if targetBuffCovered then
+			self.label:SetText("Target buffed")
+		else
+			self.label:SetText("Friendly target")
+		end
 	elseif not queue.hasTarget then
 		self.label:SetText("No target")
 	else
@@ -1202,6 +1248,11 @@ function UI:RefreshInner()
 	elseif passiveStatus and sealLeft then
 		statusText = string.format("Active  %s", Fmt(sealLeft))
 		statusColor = { 0.45, 0.85, 0.55 }
+	elseif isFriendlyOther and current == nil then
+		if targetBuffCovered then
+			statusText = "Blessings active"
+			statusColor = { 0.45, 0.85, 0.55 }
+		end
 	elseif activeSeal and sealLeft then
 		statusText = string.format("%s  %s", activeSeal:gsub("^Seal of ", ""), Fmt(sealLeft))
 		statusColor = MUTED
@@ -1498,16 +1549,19 @@ function UI:SavePosition()
 		x = x or 0,
 		y = y or 0,
 	}
+	self:SyncClickBtnAnchor()
 end
 
 function UI:ApplyPosition()
 	local pos = ns.db and ns.db.position or ns.DefaultPosition()
 	self.frame:ClearAllPoints()
 	self.frame:SetPoint(pos.point or "BOTTOM", UIParent, pos.relativePoint or pos.point or "BOTTOM", pos.x or 0, pos.y or 220)
+	self:SyncClickBtnAnchor()
 end
 
 function UI:ApplyScale()
 	if ns.db and ns.db.scale then self.frame:SetScale(ns.db.scale) end
+	self:SyncClickBtnAnchor()
 end
 
 function UI:ApplyLock()

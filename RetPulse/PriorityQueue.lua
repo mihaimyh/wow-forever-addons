@@ -379,6 +379,7 @@ function PriorityQueue:Evaluate()
 	end
 
 	local hasTarget = UnitExists("target") and UnitCanAttack("player", "target")
+	local combatOrHostile = hasTarget or InCombatLockdown()
 	local exorcismTarget = false
 	if hasTarget then
 		if tracker and tracker.IsTargetUndeadOrDemon then
@@ -546,153 +547,8 @@ function PriorityQueue:Evaluate()
 		and tracker and tracker.HasJudgedCrusader and not tracker:HasJudgedCrusader()
 		and IsKnown(ns.SPELLS.SEAL_CRUSADER) and IsUsable(ns.SPELLS.SEAL_CRUSADER)
 
-	if needCrusader then
-		if activeSeal ~= ns.SPELLS.SEAL_CRUSADER and gcdReady then
-			Add(ns.SPELLS.SEAL_CRUSADER, false)
-		elseif activeSeal == ns.SPELLS.SEAL_CRUSADER and IsUsable(ns.SPELLS.JUDGEMENT) and self:IsReady(ns.SPELLS.JUDGEMENT) then
-			Add(ns.SPELLS.JUDGEMENT, true)
-		end
-	elseif activeSeal == ns.SPELLS.SEAL_CRUSADER and primaryName and gcdReady then
-		-- Crusader already judged: immediately switch back to primary DPS seal.
-		Add(primaryName, false)
-	end
-
-	-- 0. No seal up: nothing else matters, every swing is losing seal damage.
-	if primaryName and activeSeal == nil and gcdReady then
-		Add(primaryName, false)
-	end
-
-	-- 1.1. PvP 30yd Execute Snipe & Post-HoJ Double-Damage Judgement.
 	local furyUp = activeSeal == ns.SPELLS.SEAL_FURY
-	if pvpActive and hasTarget and not targetImmune then
-		if (db.pvpExecuteSnipe ~= false) and gcdReady and (not inMelee or swingOpen)
-			and IsKnown(ns.SPELLS.HAMMER_OF_WRATH) and IsUsable(ns.SPELLS.HAMMER_OF_WRATH)
-			and self:IsReady(ns.SPELLS.HAMMER_OF_WRATH) and InRange(ns.SPELLS.HAMMER_OF_WRATH) then
-			Add(ns.SPELLS.HAMMER_OF_WRATH, true, { isPvp = true, pvpLabel = "FINISH!" })
-		end
-		if (db.pvpStunCombo ~= false) and (not furyUp)
-			and pvp and pvp.IsTargetStunnedByUs and pvp:IsTargetStunnedByUs()
-			and activeSeal == ns.SPELLS.SEAL_COMMAND
-			and IsUsable(ns.SPELLS.JUDGEMENT) and self:IsReady(ns.SPELLS.JUDGEMENT) and InRange(ns.SPELLS.JUDGEMENT) then
-			Add(ns.SPELLS.JUDGEMENT, true, { isPvp = true, pvpLabel = "JUDGE STUN!" })
-		end
-	end
-
-	-- 1.2. Boss / PvP Burst: major offensive cooldowns or ready on-use trinkets.
-	local burstAllowed = (cls == "worldboss")
-		or (pvpActive and (not pvp or not pvp.IsBurstWindowReady or pvp:IsBurstWindowReady(tracker, activeSeal, self)))
-	if hasTarget and (not targetImmune) and InCombatLockdown() and (db.suggestBurst ~= false) and burstAllowed and activeSeal ~= nil then
-		local burstSpells = {
-			ns.SPELLS.AVENGING_WRATH,
-			ns.SPELLS.BLOOD_FURY,
-			ns.SPELLS.BERSERKING,
-		}
-		local addedBurst = false
-		for _, burstName in ipairs(burstSpells) do
-			if IsKnown(burstName) and IsUsable(burstName) and self:IsReady(burstName) then
-				Add(burstName, false, { isBurst = true })
-				addedBurst = true
-				break
-			end
-		end
-		if not addedBurst then
-			local trinketSpell = FindReadyTrinketSpell()
-			if trinketSpell then
-				Add(trinketSpell, false, { isBurst = true })
-			end
-		end
-	end
-
-	-- 1.3. PvP Anti-Runner, Blink Catch & Gap-Closer (when hostile player escapes melee).
-	if pvpActive and (not targetImmune) and hasTarget and not inMelee then
-		if (db.pvpAntiRunner ~= false) and InCombatLockdown() and tracker.hadMeleeWithTarget and InRange(ns.SPELLS.JUDGEMENT) then
-			local mobileClasses = { DRUID = true, SHAMAN = true, HUNTER = true, ROGUE = true }
-			local tClass = pvp and pvp.GetTargetClass and pvp:GetTargetClass() or nil
-			if tClass and mobileClasses[tClass] then
-				if activeSeal == ns.SPELLS.SEAL_JUSTICE and IsUsable(ns.SPELLS.JUDGEMENT) and self:IsReady(ns.SPELLS.JUDGEMENT) then
-					Add(ns.SPELLS.JUDGEMENT, true, { isPvp = true, pvpLabel = "STOP RUNNER" })
-				elseif activeSeal ~= ns.SPELLS.SEAL_JUSTICE and gcdReady and IsKnown(ns.SPELLS.SEAL_JUSTICE) and IsUsable(ns.SPELLS.SEAL_JUSTICE) then
-					Add(ns.SPELLS.SEAL_JUSTICE, false, { isPvp = true, pvpLabel = "STOP RUNNER" })
-				end
-			end
-		end
-
-		if (db.pvpSmartMatchup ~= false) and gcdReady and not addedInterrupt
-			and pvp and pvp.IsTargetBlinked and pvp:IsTargetBlinked()
-			and IsKnown(ns.SPELLS.REPENTANCE) and IsUsable(ns.SPELLS.REPENTANCE)
-			and self:IsReady(ns.SPELLS.REPENTANCE) and InRange(ns.SPELLS.REPENTANCE) then
-			Add(ns.SPELLS.REPENTANCE, true, { isPvp = true, pvpLabel = "CATCH BLINK!" })
-		elseif (db.pvpGapCloser ~= false) and gcdReady and not addedInterrupt
-			and IsKnown(ns.SPELLS.REPENTANCE) and IsUsable(ns.SPELLS.REPENTANCE)
-			and self:IsReady(ns.SPELLS.REPENTANCE) and InRange(ns.SPELLS.REPENTANCE) then
-			Add(ns.SPELLS.REPENTANCE, true, { isPvp = true, pvpLabel = "GAP CLOSE" })
-		end
-	end
-
-	-- 1.4. PvP Teammate Peel (HoJ / Blessing of Protection when attacker hits friendly caster/healer).
-	if pvpActive and (not targetImmune) and hasTarget and gcdReady and not addedInterrupt
-		and pvp and pvp.FindPeelAction then
-		local peelSpell, peelLabel = pvp:FindPeelAction(self, IsUsable, InRange)
-		if peelSpell then
-			Add(peelSpell, peelSpell == ns.SPELLS.HAMMER_OF_JUSTICE, { isPvp = true, pvpLabel = peelLabel })
-		end
-	end
-
-	-- 1.5. Glowing procs (Blizzard SpellActivationOverlay): react immediately to
-	--      any combat proc that lights up a known rotational spell.
-	if hasTarget and (not targetImmune) and tracker and tracker.IsSpellGlowing then
-		local procSpells = {
-			ns.SPELLS.EXORCISM,
-			ns.SPELLS.HAMMER_OF_WRATH,
-			ns.SPELLS.HOLY_STRIKE,
-			ns.SPELLS.HOLY_SHOCK,
-			ns.SPELLS.JUDGEMENT,
-		}
-		for _, spellName in ipairs(procSpells) do
-			local allowed = (spellName ~= ns.SPELLS.JUDGEMENT) or (not furyUp)
-			local needsGcd = not OFF_GCD[spellName]
-			if allowed and (not needsGcd or gcdReady) and tracker:IsSpellGlowing(spellName)
-				and IsKnown(spellName) and IsUsable(spellName) and self:IsReady(spellName) then
-				Add(spellName, true, { isProc = true })
-			end
-		end
-	end
-
-	local pvpCtx = {
-		gcdReady = gcdReady,
-		activeSeal = activeSeal,
-		targetImmune = targetImmune,
-		pq = self,
-		IsUsable = IsUsable,
-		InRange = InRange,
-	}
-
-	-- 1.9. PvP Stun Burst Combo: Hammer of Justice -> Judgement of Command (double damage).
-	if pvpActive and hasTarget and gcdReady and activeSeal == ns.SPELLS.SEAL_COMMAND
-		and (not pvp or not pvp.CanRecommendStunCombo or pvp:CanRecommendStunCombo(pvpCtx))
-		and IsKnown(ns.SPELLS.HAMMER_OF_JUSTICE) and IsUsable(ns.SPELLS.HAMMER_OF_JUSTICE)
-		and self:IsReady(ns.SPELLS.HAMMER_OF_JUSTICE) and InRange(ns.SPELLS.HAMMER_OF_JUSTICE)
-		and IsKnown(ns.SPELLS.JUDGEMENT) and IsUsable(ns.SPELLS.JUDGEMENT)
-		and self:IsReady(ns.SPELLS.JUDGEMENT) then
-		Add(ns.SPELLS.HAMMER_OF_JUSTICE, true, { isPvp = true, pvpLabel = "STUN COMBO!" })
-	end
-
-	-- 2. Judgement (off-GCD). Always above PvE seal swaps so Judgement is never
-	--    locked out by swapping into Seal of Fury first. Never while Fury is up.
-	local holdJudgement = pvpActive and pvp and pvp.ShouldHoldJudgementForStunCombo and pvp:ShouldHoldJudgementForStunCombo(pvpCtx) or false
-	if hasTarget and (not targetImmune) and not furyUp and not holdJudgement and IsUsable(ns.SPELLS.JUDGEMENT) and self:IsReady(ns.SPELLS.JUDGEMENT) then
-		Add(ns.SPELLS.JUDGEMENT, true)
-	end
-
-	-- 2.5. Imminent PvE Seal Twist: jump ahead of on-GCD rotational spells only
-	--      when the next white swing is too close to fit another 1.5s GCD first.
-	if twistImminent and gcdReady then
-		Add(pendingTwistSeal, false, { isTwist = true })
-	end
-
-	-- 3. Hammer of Wrath (execute <= 20%). Baseline 1.0s cast requires an open
-	--    swing window at lvl 44-48; 5/5 Champion of the Light reduces castTime
-	--    to 0 (instant cast) so it can fire freely at lvl 50-60.
+	local holdJudgement = false
 	local howCastSec = GetCastTimeSeconds(ns.SPELLS.HAMMER_OF_WRATH)
 	local howWindowOpen
 	if howCastSec == nil then
@@ -702,44 +558,193 @@ function PriorityQueue:Evaluate()
 	else
 		howWindowOpen = tracker:IsSwingWindowOpen(howCastSec + 0.15)
 	end
-	if hasTarget and (not targetImmune) and howWindowOpen and gcdReady and IsUsable(ns.SPELLS.HAMMER_OF_WRATH) and self:IsReady(ns.SPELLS.HAMMER_OF_WRATH) then
-		Add(ns.SPELLS.HAMMER_OF_WRATH, true)
-	end
-
-	-- 4. AoE priority when manual AoE is on OR Auto-AoE detects enough hostile
-	--    mobs in melee range via nameplates.
 	local aoeThreshold = tonumber(db.autoAoeThreshold) or 2
 	local autoAoeActive = (db.autoAoe ~= false) and tracker and tracker.GetMeleeEnemyCount and (tracker:GetMeleeEnemyCount() >= aoeThreshold)
 	local aoeActive = (not targetImmune) and ((db.aoe == true) or autoAoeActive)
-	if aoeActive and gcdReady and IsUsable(ns.SPELLS.CONSECRATION) and self:IsReady(ns.SPELLS.CONSECRATION) then
-		Add(ns.SPELLS.CONSECRATION, false)
-	end
-	if aoeActive and hasTarget and exorcismTarget and gcdReady and IsUsable(ns.SPELLS.HOLY_WRATH) and self:IsReady(ns.SPELLS.HOLY_WRATH) then
-		Add(ns.SPELLS.HOLY_WRATH, false)
-	end
 
-	-- 5. Holy Strike, core melee rotational ability (skip out-of-range Holy Strike
-	--    during PvP range-band checks so 10-20yd ranged spells can surface cleanly).
-	local allowHolyStrike = (not pvpActive) or (db.pvpExecuteSnipe == false) or inMelee or InRange(ns.SPELLS.HOLY_STRIKE)
-	if hasTarget and (not targetImmune) and allowHolyStrike and gcdReady and IsUsable(ns.SPELLS.HOLY_STRIKE) and self:IsReady(ns.SPELLS.HOLY_STRIKE) then
-		Add(ns.SPELLS.HOLY_STRIKE, true)
-	end
+	if combatOrHostile then
+		if needCrusader then
+			if activeSeal ~= ns.SPELLS.SEAL_CRUSADER and gcdReady then
+				Add(ns.SPELLS.SEAL_CRUSADER, false)
+			elseif activeSeal == ns.SPELLS.SEAL_CRUSADER and IsUsable(ns.SPELLS.JUDGEMENT) and self:IsReady(ns.SPELLS.JUDGEMENT) then
+				Add(ns.SPELLS.JUDGEMENT, true)
+			end
+		elseif activeSeal == ns.SPELLS.SEAL_CRUSADER and primaryName and gcdReady then
+			-- Crusader already judged: immediately switch back to primary DPS seal.
+			Add(primaryName, false)
+		end
 
-	-- 6. Exorcism, only against Undead and Demons.
-	if hasTarget and (not targetImmune) and exorcismTarget and gcdReady and IsUsable(ns.SPELLS.EXORCISM) and self:IsReady(ns.SPELLS.EXORCISM) then
-		Add(ns.SPELLS.EXORCISM, true)
-	end
+		-- 0. No seal up: nothing else matters, every swing is losing seal damage.
+		if primaryName and activeSeal == nil and gcdReady then
+			Add(primaryName, false)
+		end
 
-	-- 7. Holy Shock, for hybrid/Shockadin builds when talented.
-	if hasTarget and (not targetImmune) and gcdReady and IsKnown(ns.SPELLS.HOLY_SHOCK) and IsUsable(ns.SPELLS.HOLY_SHOCK) and self:IsReady(ns.SPELLS.HOLY_SHOCK) then
-		Add(ns.SPELLS.HOLY_SHOCK, true)
-	end
+		-- 1.1. PvP 30yd Execute Snipe & Post-HoJ Double-Damage Judgement.
+		if pvpActive and hasTarget and not targetImmune then
+			if (db.pvpExecuteSnipe ~= false) and gcdReady and (not inMelee or swingOpen)
+				and IsKnown(ns.SPELLS.HAMMER_OF_WRATH) and IsUsable(ns.SPELLS.HAMMER_OF_WRATH)
+				and self:IsReady(ns.SPELLS.HAMMER_OF_WRATH) and InRange(ns.SPELLS.HAMMER_OF_WRATH) then
+				Add(ns.SPELLS.HAMMER_OF_WRATH, true, { isPvp = true, pvpLabel = "FINISH!" })
+			end
+			if (db.pvpStunCombo ~= false) and (not furyUp)
+				and pvp and pvp.IsTargetStunnedByUs and pvp:IsTargetStunnedByUs()
+				and activeSeal == ns.SPELLS.SEAL_COMMAND
+				and IsUsable(ns.SPELLS.JUDGEMENT) and self:IsReady(ns.SPELLS.JUDGEMENT) and InRange(ns.SPELLS.JUDGEMENT) then
+				Add(ns.SPELLS.JUDGEMENT, true, { isPvp = true, pvpLabel = "JUDGE STUN!" })
+			end
+		end
 
-	-- 8. Normal PvE Seal Twist / Return: once rotational damage spells are on
-	--    cooldown, perform the due twist (primary -> secondary at target stacks,
-	--    or secondary -> primary after the detonation swing landed).
-	if pendingTwistSeal and (not twistImminent) and gcdReady then
-		Add(pendingTwistSeal, false, { isTwist = true })
+		-- 1.2. Boss / PvP Burst: major offensive cooldowns or ready on-use trinkets.
+		local burstAllowed = (cls == "worldboss")
+			or (pvpActive and (not pvp or not pvp.IsBurstWindowReady or pvp:IsBurstWindowReady(tracker, activeSeal, self)))
+		if hasTarget and (not targetImmune) and InCombatLockdown() and (db.suggestBurst ~= false) and burstAllowed and activeSeal ~= nil then
+			local burstSpells = {
+				ns.SPELLS.AVENGING_WRATH,
+				ns.SPELLS.BLOOD_FURY,
+				ns.SPELLS.BERSERKING,
+			}
+			local addedBurst = false
+			for _, burstName in ipairs(burstSpells) do
+				if IsKnown(burstName) and IsUsable(burstName) and self:IsReady(burstName) then
+					Add(burstName, false, { isBurst = true })
+					addedBurst = true
+					break
+				end
+			end
+			if not addedBurst then
+				local trinketSpell = FindReadyTrinketSpell()
+				if trinketSpell then
+					Add(trinketSpell, false, { isBurst = true })
+				end
+			end
+		end
+
+		-- 1.3. PvP Anti-Runner, Blink Catch & Gap-Closer (when hostile player escapes melee).
+		if pvpActive and (not targetImmune) and hasTarget and not inMelee then
+			if (db.pvpAntiRunner ~= false) and InCombatLockdown() and tracker.hadMeleeWithTarget and InRange(ns.SPELLS.JUDGEMENT) then
+				local mobileClasses = { DRUID = true, SHAMAN = true, HUNTER = true, ROGUE = true }
+				local tClass = pvp and pvp.GetTargetClass and pvp:GetTargetClass() or nil
+				if tClass and mobileClasses[tClass] then
+					if activeSeal == ns.SPELLS.SEAL_JUSTICE and IsUsable(ns.SPELLS.JUDGEMENT) and self:IsReady(ns.SPELLS.JUDGEMENT) then
+						Add(ns.SPELLS.JUDGEMENT, true, { isPvp = true, pvpLabel = "STOP RUNNER" })
+					elseif activeSeal ~= ns.SPELLS.SEAL_JUSTICE and gcdReady and IsKnown(ns.SPELLS.SEAL_JUSTICE) and IsUsable(ns.SPELLS.SEAL_JUSTICE) then
+						Add(ns.SPELLS.SEAL_JUSTICE, false, { isPvp = true, pvpLabel = "STOP RUNNER" })
+					end
+				end
+			end
+
+			if (db.pvpSmartMatchup ~= false) and gcdReady and not addedInterrupt
+				and pvp and pvp.IsTargetBlinked and pvp:IsTargetBlinked()
+				and IsKnown(ns.SPELLS.REPENTANCE) and IsUsable(ns.SPELLS.REPENTANCE)
+				and self:IsReady(ns.SPELLS.REPENTANCE) and InRange(ns.SPELLS.REPENTANCE) then
+				Add(ns.SPELLS.REPENTANCE, true, { isPvp = true, pvpLabel = "CATCH BLINK!" })
+			elseif (db.pvpGapCloser ~= false) and gcdReady and not addedInterrupt
+				and IsKnown(ns.SPELLS.REPENTANCE) and IsUsable(ns.SPELLS.REPENTANCE)
+				and self:IsReady(ns.SPELLS.REPENTANCE) and InRange(ns.SPELLS.REPENTANCE) then
+				Add(ns.SPELLS.REPENTANCE, true, { isPvp = true, pvpLabel = "GAP CLOSE" })
+			end
+		end
+
+		-- 1.4. PvP Teammate Peel (HoJ / Blessing of Protection when attacker hits friendly caster/healer).
+		if pvpActive and (not targetImmune) and hasTarget and gcdReady and not addedInterrupt
+			and pvp and pvp.FindPeelAction then
+			local peelSpell, peelLabel = pvp:FindPeelAction(self, IsUsable, InRange)
+			if peelSpell then
+				Add(peelSpell, peelSpell == ns.SPELLS.HAMMER_OF_JUSTICE, { isPvp = true, pvpLabel = peelLabel })
+			end
+		end
+
+		-- 1.5. Glowing procs (Blizzard SpellActivationOverlay): react immediately to
+		--      any combat proc that lights up a known rotational spell.
+		if hasTarget and (not targetImmune) and tracker and tracker.IsSpellGlowing then
+			local procSpells = {
+				ns.SPELLS.EXORCISM,
+				ns.SPELLS.HAMMER_OF_WRATH,
+				ns.SPELLS.HOLY_STRIKE,
+				ns.SPELLS.HOLY_SHOCK,
+				ns.SPELLS.JUDGEMENT,
+			}
+			for _, spellName in ipairs(procSpells) do
+				local allowed = (spellName ~= ns.SPELLS.JUDGEMENT) or (not furyUp)
+				local needsGcd = not OFF_GCD[spellName]
+				if allowed and (not needsGcd or gcdReady) and tracker:IsSpellGlowing(spellName)
+					and IsKnown(spellName) and IsUsable(spellName) and self:IsReady(spellName) then
+					Add(spellName, true, { isProc = true })
+				end
+			end
+		end
+
+		local pvpCtx = {
+			gcdReady = gcdReady,
+			activeSeal = activeSeal,
+			targetImmune = targetImmune,
+			pq = self,
+			IsUsable = IsUsable,
+			InRange = InRange,
+		}
+
+		-- 1.9. PvP Stun Burst Combo: Hammer of Justice -> Judgement of Command (double damage).
+		if pvpActive and hasTarget and gcdReady and activeSeal == ns.SPELLS.SEAL_COMMAND
+			and (not pvp or not pvp.CanRecommendStunCombo or pvp:CanRecommendStunCombo(pvpCtx))
+			and IsKnown(ns.SPELLS.HAMMER_OF_JUSTICE) and IsUsable(ns.SPELLS.HAMMER_OF_JUSTICE)
+			and self:IsReady(ns.SPELLS.HAMMER_OF_JUSTICE) and InRange(ns.SPELLS.HAMMER_OF_JUSTICE)
+			and IsKnown(ns.SPELLS.JUDGEMENT) and IsUsable(ns.SPELLS.JUDGEMENT)
+			and self:IsReady(ns.SPELLS.JUDGEMENT) then
+			Add(ns.SPELLS.HAMMER_OF_JUSTICE, true, { isPvp = true, pvpLabel = "STUN COMBO!" })
+		end
+
+		-- 2. Judgement (off-GCD). Always above PvE seal swaps so Judgement is never
+		--    locked out by swapping into Seal of Fury first. Never while Fury is up.
+		holdJudgement = pvpActive and pvp and pvp.ShouldHoldJudgementForStunCombo and pvp:ShouldHoldJudgementForStunCombo(pvpCtx) or false
+		if hasTarget and (not targetImmune) and not furyUp and not holdJudgement and IsUsable(ns.SPELLS.JUDGEMENT) and self:IsReady(ns.SPELLS.JUDGEMENT) then
+			Add(ns.SPELLS.JUDGEMENT, true)
+		end
+
+		-- 2.5. Imminent PvE Seal Twist: jump ahead of on-GCD rotational spells only
+		--      when the next white swing is too close to fit another 1.5s GCD first.
+		if twistImminent and gcdReady then
+			Add(pendingTwistSeal, false, { isTwist = true })
+		end
+
+		-- 3. Hammer of Wrath (execute <= 20%). Baseline 1.0s cast requires an open
+		--    swing window at lvl 44-48; 5/5 Champion of the Light reduces castTime
+		--    to 0 (instant cast) so it can fire freely at lvl 50-60.
+		if hasTarget and (not targetImmune) and howWindowOpen and gcdReady and IsUsable(ns.SPELLS.HAMMER_OF_WRATH) and self:IsReady(ns.SPELLS.HAMMER_OF_WRATH) then
+			Add(ns.SPELLS.HAMMER_OF_WRATH, true)
+		end
+
+		-- 4. AoE priority when manual AoE is on OR Auto-AoE detects enough hostile
+		--    mobs in melee range via nameplates.
+		if aoeActive and gcdReady and IsUsable(ns.SPELLS.CONSECRATION) and self:IsReady(ns.SPELLS.CONSECRATION) then
+			Add(ns.SPELLS.CONSECRATION, false)
+		end
+		if aoeActive and hasTarget and exorcismTarget and gcdReady and IsUsable(ns.SPELLS.HOLY_WRATH) and self:IsReady(ns.SPELLS.HOLY_WRATH) then
+			Add(ns.SPELLS.HOLY_WRATH, false)
+		end
+
+		-- 5. Holy Strike, core melee rotational ability (skip out-of-range Holy Strike
+		--    during PvP range-band checks so 10-20yd ranged spells can surface cleanly).
+		local allowHolyStrike = (not pvpActive) or (db.pvpExecuteSnipe == false) or inMelee or InRange(ns.SPELLS.HOLY_STRIKE)
+		if hasTarget and (not targetImmune) and allowHolyStrike and gcdReady and IsUsable(ns.SPELLS.HOLY_STRIKE) and self:IsReady(ns.SPELLS.HOLY_STRIKE) then
+			Add(ns.SPELLS.HOLY_STRIKE, true)
+		end
+
+		-- 6. Exorcism, only against Undead and Demons.
+		if hasTarget and (not targetImmune) and exorcismTarget and gcdReady and IsUsable(ns.SPELLS.EXORCISM) and self:IsReady(ns.SPELLS.EXORCISM) then
+			Add(ns.SPELLS.EXORCISM, true)
+		end
+
+		-- 7. Holy Shock, for hybrid/Shockadin builds when talented.
+		if hasTarget and (not targetImmune) and gcdReady and IsKnown(ns.SPELLS.HOLY_SHOCK) and IsUsable(ns.SPELLS.HOLY_SHOCK) and self:IsReady(ns.SPELLS.HOLY_SHOCK) then
+			Add(ns.SPELLS.HOLY_SHOCK, true)
+		end
+
+		-- 8. Normal PvE Seal Twist / Return: once rotational damage spells are on
+		--    cooldown, perform the due twist (primary -> secondary at target stacks,
+		--    or secondary -> primary after the detonation swing landed).
+		if pendingTwistSeal and (not twistImminent) and gcdReady then
+			Add(pendingTwistSeal, false, { isTwist = true })
+		end
 	end
 
 	local current = candidates[1]
@@ -763,35 +768,37 @@ function PriorityQueue:Evaluate()
 		}
 	end
 
-	if primaryName and activeSeal == nil then
-		ConsiderUpcoming(primaryName, false)
-	elseif pendingTwistSeal then
-		ConsiderUpcoming(pendingTwistSeal, false, self:GetGcdRemaining())
-	end
+	if combatOrHostile then
+		if primaryName and activeSeal == nil then
+			ConsiderUpcoming(primaryName, false)
+		elseif pendingTwistSeal then
+			ConsiderUpcoming(pendingTwistSeal, false, self:GetGcdRemaining())
+		end
 
-	if hasTarget then
-		local sealAfterCurrent = activeSeal
-		if current and current.name == primaryName and activeSeal == nil then
-			sealAfterCurrent = primaryName
+		if hasTarget then
+			local sealAfterCurrent = activeSeal
+			if current and current.name == primaryName and activeSeal == nil then
+				sealAfterCurrent = primaryName
+			end
+			if sealAfterCurrent ~= nil and sealAfterCurrent ~= ns.SPELLS.SEAL_FURY then
+				ConsiderUpcoming(ns.SPELLS.JUDGEMENT, true)
+			end
+			ConsiderUpcoming(ns.SPELLS.HOLY_STRIKE, true)
+			if exorcismTarget then
+				ConsiderUpcoming(ns.SPELLS.EXORCISM, true)
+			end
+			if howWindowOpen and IsUsable(ns.SPELLS.HAMMER_OF_WRATH) then
+				ConsiderUpcoming(ns.SPELLS.HAMMER_OF_WRATH, true)
+			end
+			ConsiderUpcoming(ns.SPELLS.HOLY_SHOCK, true)
 		end
-		if sealAfterCurrent ~= nil and sealAfterCurrent ~= ns.SPELLS.SEAL_FURY then
-			ConsiderUpcoming(ns.SPELLS.JUDGEMENT, true)
-		end
-		ConsiderUpcoming(ns.SPELLS.HOLY_STRIKE, true)
-		if exorcismTarget then
-			ConsiderUpcoming(ns.SPELLS.EXORCISM, true)
-		end
-		if howWindowOpen and IsUsable(ns.SPELLS.HAMMER_OF_WRATH) then
-			ConsiderUpcoming(ns.SPELLS.HAMMER_OF_WRATH, true)
-		end
-		ConsiderUpcoming(ns.SPELLS.HOLY_SHOCK, true)
-	end
-	if aoeActive then
-		if not IsNoMana(ns.SPELLS.CONSECRATION) then
-			ConsiderUpcoming(ns.SPELLS.CONSECRATION, false)
-		end
-		if hasTarget and exorcismTarget and not IsNoMana(ns.SPELLS.HOLY_WRATH) then
-			ConsiderUpcoming(ns.SPELLS.HOLY_WRATH, false)
+		if aoeActive then
+			if not IsNoMana(ns.SPELLS.CONSECRATION) then
+				ConsiderUpcoming(ns.SPELLS.CONSECRATION, false)
+			end
+			if hasTarget and exorcismTarget and not IsNoMana(ns.SPELLS.HOLY_WRATH) then
+				ConsiderUpcoming(ns.SPELLS.HOLY_WRATH, false)
+			end
 		end
 	end
 

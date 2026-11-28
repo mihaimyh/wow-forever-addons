@@ -39,6 +39,22 @@ local function NormalizeUnitName(name)
 	return stripped
 end
 
+local function SamePlayerName(a, b)
+	if not ns.IsReadable(a) or not ns.IsReadable(b) then return false end
+	if type(a) ~= "string" or type(b) ~= "string" or a == "" or b == "" then return false end
+	if a == b then return true end
+	return a:sub(1, #b + 1) == (b .. " ") or b:sub(1, #a + 1) == (a .. " ")
+end
+
+local function IsPersistentUnitToken(unit)
+	return type(unit) == "string" and unit ~= "" and unit ~= "target"
+end
+
+local function FirstNameOf(name)
+	if not ns.IsReadable(name) or type(name) ~= "string" or name == "" then return nil end
+	return name:match("^(%S+)%s+")
+end
+
 CombatTracker.echoes = 0
 CombatTracker.activeSeal = nil
 CombatTracker.lastEchoAt = nil
@@ -124,16 +140,8 @@ function CombatTracker:OnLogin()
 		self.castBuffedByUnit = {}
 		self.castBuffedByClass = {}
 		self.buffSkipUntil = {}
-		self.lastSuggestedBuffUnit = nil
-		self.lastSuggestedBuffGuid = nil
-		self.lastSuggestedBuffName = nil
-		self.lastSuggestedBuffSpell = nil
-		self.lastSuggestedBuffAt = nil
-		self.lastClickedBuffUnit = nil
-		self.lastClickedBuffGuid = nil
-		self.lastClickedBuffName = nil
-		self.lastClickedBuffSpell = nil
-		self.lastClickedBuffAt = nil
+		self:ClearLastSuggestedBuff()
+		self:ClearLastClickedBuff()
 		self.lastSentBlessingTarget = nil
 		self.lastSentBlessingAt = nil
 		self.aurasSecret = ns.AreAurasSecret and ns.AreAurasSecret() or false
@@ -208,6 +216,10 @@ function CombatTracker:OnLogin()
 		self.hadMeleeWithTarget = false
 		self.targetExorcismRejected = false
 		self.targetExorcismEligible = nil
+		self.targetBuffCovered = false
+		if self.lastSuggestedBuffUnit == "target" then
+			self:ClearLastSuggestedBuff()
+		end
 		if UnitExists and UnitCreatureType and SafeBool(UnitExists, "target") == true then
 			local okT, ct = pcall(UnitCreatureType, "target")
 			if okT and ns.IsReadable(ct) and type(ct) == "string" and ct ~= "" then
@@ -237,11 +249,10 @@ function CombatTracker:OnLogin()
 				local untilAt = GetTime() + 10.0
 				if self.lastSuggestedBuffGuid then self.buffSkipUntil[self.lastSuggestedBuffGuid] = untilAt end
 				if self.lastSuggestedBuffName then self.buffSkipUntil[self.lastSuggestedBuffName] = untilAt end
-				self.buffSkipUntil[self.lastSuggestedBuffUnit] = untilAt
-				self.lastSuggestedBuffUnit = nil
-				self.lastSuggestedBuffGuid = nil
-				self.lastSuggestedBuffName = nil
-				self.lastSuggestedBuffSpell = nil
+				if IsPersistentUnitToken(self.lastSuggestedBuffUnit) then
+					self.buffSkipUntil[self.lastSuggestedBuffUnit] = untilAt
+				end
+				self:ClearLastSuggestedBuff()
 			end
 		end
 
@@ -618,18 +629,38 @@ function CombatTracker:RefreshSeal()
 	end
 end
 
+function CombatTracker:ClearLastSuggestedBuff()
+	self.lastSuggestedBuffUnit = nil
+	self.lastSuggestedBuffGuid = nil
+	self.lastSuggestedBuffName = nil
+	self.lastSuggestedBuffSpell = nil
+	self.lastSuggestedBuffAt = nil
+end
+
+function CombatTracker:ClearLastClickedBuff()
+	self.lastClickedBuffUnit = nil
+	self.lastClickedBuffGuid = nil
+	self.lastClickedBuffName = nil
+	self.lastClickedBuffSpell = nil
+	self.lastClickedBuffAt = nil
+end
+
+function CombatTracker:IsTargetBuffCovered()
+	return self.targetBuffCovered == true
+end
+
 -- Cast tracking is the in-combat (and Battleground secret-aura) fallback:
 -- cast events and spell IDs stay readable even when aura names are secret.
 function CombatTracker:ResolveClassForTargetName(targetNorm)
 	if not targetNorm or not UnitClass then return nil end
 	local pNorm = UnitName and NormalizeUnitName(UnitName("player")) or nil
-	if pNorm and targetNorm == pNorm then
+	if pNorm and SamePlayerName(targetNorm, pNorm) then
 		local okC, _, token = pcall(UnitClass, "player")
 		return okC and ns.IsReadable(token) and token or nil
 	end
 	if SafeBool(UnitExists, "target") == true and UnitName then
 		local tNorm = NormalizeUnitName(UnitName("target"))
-		if tNorm == targetNorm then
+		if SamePlayerName(tNorm, targetNorm) then
 			local okC, _, token = pcall(UnitClass, "target")
 			if okC and ns.IsReadable(token) then return token end
 		end
@@ -643,7 +674,7 @@ function CombatTracker:ResolveClassForTargetName(targetNorm)
 			local u = prefix .. idx
 			if SafeBool(UnitExists, u) == true then
 				local uNorm = NormalizeUnitName(UnitName(u))
-				if uNorm == targetNorm then
+				if SamePlayerName(uNorm, targetNorm) then
 					local okC, _, token = pcall(UnitClass, u)
 					if okC and ns.IsReadable(token) then return token end
 				end
@@ -692,7 +723,7 @@ function CombatTracker:OnSpellCast(spellID)
 			and (now - (self.lastClickedBuffAt or 0)) <= 2.5
 		local targetFriend = (not sentTarget) and SafeBool(UnitExists, "target") == true and SafeBool(UnitIsFriend, "player", "target") == true
 			and SafeBool(UnitIsUnit, "target", "player") == false
-		local onSelf = (not clickedTeammate) and (not targetFriend) and (not sentTarget or (playerNorm and sentTarget == playerNorm))
+		local onSelf = (not clickedTeammate) and (not targetFriend) and (not sentTarget or (playerNorm and SamePlayerName(sentTarget, playerNorm)))
 		if onSelf then
 			if self.activeBlessings and self.ownBlessings then
 				for bName in pairs(self.ownBlessings) do
@@ -712,6 +743,7 @@ function CombatTracker:OnSpellCast(spellID)
 		local exp = now + dur
 
 		local targetNorm, targetGuid, targetUnit, via
+		local clickedNorm, suggestedNorm
 		if self.lastSentBlessingTarget and (now - (self.lastSentBlessingAt or 0)) <= 2.0 then
 			targetNorm = self.lastSentBlessingTarget
 			self.lastSentBlessingTarget = nil
@@ -724,18 +756,19 @@ function CombatTracker:OnSpellCast(spellID)
 
 		if self.lastClickedBuffUnit and self.lastClickedBuffSpell == name
 			and (now - (self.lastClickedBuffAt or 0)) <= 2.5 then
-			targetUnit = self.lastClickedBuffUnit
-			targetGuid = self.lastClickedBuffGuid
-			targetNorm = targetNorm or self.lastClickedBuffName
-			self.lastClickedBuffUnit = nil
-			self.lastClickedBuffGuid = nil
-			self.lastClickedBuffName = nil
-			self.lastClickedBuffSpell = nil
-			via = via and ("click+" .. via) or "click"
+			if not targetNorm or SamePlayerName(targetNorm, self.lastClickedBuffName) then
+				targetUnit = self.lastClickedBuffUnit
+				targetGuid = self.lastClickedBuffGuid
+				clickedNorm = self.lastClickedBuffName
+				targetNorm = targetNorm or clickedNorm
+				via = via and ("click+" .. via) or "click"
+			end
+			self:ClearLastClickedBuff()
 		elseif self.lastSuggestedBuffUnit and self.lastSuggestedBuffSpell == name
 			and (now - (self.lastSuggestedBuffAt or 0)) <= 4.0 then
-			if not targetNorm or targetNorm == self.lastSuggestedBuffName then
-				targetNorm = targetNorm or self.lastSuggestedBuffName
+			if not targetNorm or SamePlayerName(targetNorm, self.lastSuggestedBuffName) then
+				suggestedNorm = self.lastSuggestedBuffName
+				targetNorm = targetNorm or suggestedNorm
 				targetGuid = self.lastSuggestedBuffGuid
 				targetUnit = self.lastSuggestedBuffUnit
 				via = via or "suggested"
@@ -751,7 +784,7 @@ function CombatTracker:OnSpellCast(spellID)
 				local u = prefix .. idx
 				if SafeBool(UnitExists, u) == true then
 					local uNorm = NormalizeUnitName(UnitName(u))
-					if uNorm and uNorm == targetNorm then
+					if uNorm and SamePlayerName(uNorm, targetNorm) then
 						targetUnit = u
 						if UnitGUID then
 							local okG, g = pcall(UnitGUID, u)
@@ -784,17 +817,20 @@ function CombatTracker:OnSpellCast(spellID)
 		self.castBuffedByGuid = self.castBuffedByGuid or {}
 		self.castBuffedByUnit = self.castBuffedByUnit or {}
 		self.castBuffedByClass = self.castBuffedByClass or {}
-		if targetNorm then self.castBuffedByName[targetNorm] = exp end
+		if targetNorm then
+			self.castBuffedByName[targetNorm] = exp
+			local first = FirstNameOf(targetNorm)
+			if first then self.castBuffedByName[first] = exp end
+		end
+		if clickedNorm then self.castBuffedByName[clickedNorm] = exp end
+		if suggestedNorm then self.castBuffedByName[suggestedNorm] = exp end
 		if targetGuid then self.castBuffedByGuid[targetGuid] = exp end
-		if targetUnit then self.castBuffedByUnit[targetUnit] = exp end
+		if IsPersistentUnitToken(targetUnit) then self.castBuffedByUnit[targetUnit] = exp end
 
 		if self.lastSuggestedBuffUnit and ((targetUnit and targetUnit == self.lastSuggestedBuffUnit)
 			or (targetGuid and targetGuid == self.lastSuggestedBuffGuid)
-			or (targetNorm and targetNorm == self.lastSuggestedBuffName)) then
-			self.lastSuggestedBuffUnit = nil
-			self.lastSuggestedBuffGuid = nil
-			self.lastSuggestedBuffName = nil
-			self.lastSuggestedBuffSpell = nil
+			or (targetNorm and SamePlayerName(targetNorm, self.lastSuggestedBuffName))) then
+			self:ClearLastSuggestedBuff()
 		end
 
 		local trace = ns:GetModule("Trace")
@@ -818,7 +854,7 @@ function CombatTracker:OnSpellCast(spellID)
 		local onSelf = (not targetNorm and not targetUnit)
 			or (targetUnit == "player")
 			or (targetUnit and SafeBool(UnitIsUnit, targetUnit, "player") == true)
-			or (playerNorm and targetNorm == playerNorm)
+			or (playerNorm and SamePlayerName(targetNorm, playerNorm))
 			or (classToken == "PALADIN")
 		if onSelf then
 			self.activeBlessings = self.activeBlessings or {}
@@ -1056,7 +1092,7 @@ function CombatTracker:FindMissingBlessingForUnit(unit)
 	if self.buffSkipUntil then
 		local skipAt = (unitGuid and self.buffSkipUntil[unitGuid])
 			or (unitNorm and self.buffSkipUntil[unitNorm])
-			or self.buffSkipUntil[unit]
+			or (IsPersistentUnitToken(unit) and self.buffSkipUntil[unit])
 		if skipAt and now < skipAt then
 			return nil
 		end
@@ -1068,7 +1104,7 @@ function CombatTracker:FindMissingBlessingForUnit(unit)
 
 	local nameExp = unitNorm and self.castBuffedByName and self.castBuffedByName[unitNorm] or nil
 	local guidExp = unitGuid and self.castBuffedByGuid and self.castBuffedByGuid[unitGuid] or nil
-	local unitExp = self.castBuffedByUnit and self.castBuffedByUnit[unit] or nil
+	local unitExp = IsPersistentUnitToken(unit) and self.castBuffedByUnit and self.castBuffedByUnit[unit] or nil
 	local classExp
 	if UnitClass and self.castBuffedByClass then
 		local okC, _, classToken = pcall(UnitClass, unit)
@@ -1116,8 +1152,12 @@ function CombatTracker:FindMissingBlessingForUnit(unit)
 		end
 	end
 
-	if hasOwn then return nil end
+	if hasOwn then
+		if unit == "target" then self.targetBuffCovered = true end
+		return nil
+	end
 
+	local missingButOutOfRange = false
 	for _, spellName in ipairs(BlessingOrderForUnit(unit)) do
 		if IsSpellKnownByName(spellName) and not active[spellName] and not active["Greater " .. spellName] then
 			local resolved = self:ResolveBlessingSpell(spellName)
@@ -1152,13 +1192,18 @@ function CombatTracker:FindMissingBlessingForUnit(unit)
 				self.lastSuggestedBuffAt = now
 				return resolved, unit, unitName
 			end
+			missingButOutOfRange = true
 			break
 		end
+	end
+	if unit == "target" and not missingButOutOfRange and next(active) ~= nil then
+		self.targetBuffCovered = true
 	end
 	return nil
 end
 
 function CombatTracker:GetMissingTargetBlessing()
+	self.targetBuffCovered = false
 	if InCombatLockdown() then return nil end
 	if ns.db and ns.db.remindGroupBlessings == false then return nil end
 	if UnitIsDeadOrGhost and SafeBool(UnitIsDeadOrGhost, "player") ~= false then return nil end
