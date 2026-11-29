@@ -94,31 +94,19 @@ function Config:OnInitialize()
 				if ui then ui:Refresh() end
 			end)
 
-		local npOffset = Settings.RegisterAddOnSetting(category, "RetPulse_NameplateOffsetX", "nameplateOffsetX", ns.db,
-			Settings.VarType.Number, "Nameplate X offset", -4)
-		self.settings["nameplateOffsetX"] = npOffset
-		local npOffsetOptions = Settings.CreateSliderOptions(-40, 40, 2)
-		if MinimalSliderWithSteppersMixin and MinimalSliderWithSteppersMixin.Label then
-			npOffsetOptions:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right)
-		end
-		Settings.CreateSlider(category, npOffset, npOffsetOptions, "Horizontal distance (px) from the target nameplate. Increase toward + to move closer.")
-		npOffset:SetValueChangedCallback(function()
-			local ui = ns:GetModule("UI")
-			if ui then ui:Refresh() end
-		end)
+		self:AddSlider(category, "RetPulse_NameplateOffsetX", "nameplateOffsetX",
+			"Nameplate X offset", -40, 40, 2,
+			"Horizontal distance (px) from the target nameplate. Increase toward + to move closer.", function()
+				local ui = ns:GetModule("UI")
+				if ui then ui:Refresh() end
+			end)
 
-		local npOffsetY = Settings.RegisterAddOnSetting(category, "RetPulse_NameplateOffsetY", "nameplateOffsetY", ns.db,
-			Settings.VarType.Number, "Nameplate Y offset", 0)
-		self.settings["nameplateOffsetY"] = npOffsetY
-		local npOffsetYOptions = Settings.CreateSliderOptions(-40, 40, 2)
-		if MinimalSliderWithSteppersMixin and MinimalSliderWithSteppersMixin.Label then
-			npOffsetYOptions:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right)
-		end
-		Settings.CreateSlider(category, npOffsetY, npOffsetYOptions, "Vertical offset (px) relative to the target nameplate.")
-		npOffsetY:SetValueChangedCallback(function()
-			local ui = ns:GetModule("UI")
-			if ui then ui:Refresh() end
-		end)
+		self:AddSlider(category, "RetPulse_NameplateOffsetY", "nameplateOffsetY",
+			"Nameplate Y offset", -40, 40, 2,
+			"Vertical offset (px) relative to the target nameplate.", function()
+				local ui = ns:GetModule("UI")
+				if ui then ui:Refresh() end
+			end)
 
 		self:AddCheckbox(category, "RetPulse_ShowKeybinds", "showKeybinds",
 			"Show keybinds", "Display action-bar keybind badges on the main and next icons.", function()
@@ -141,23 +129,22 @@ function Config:OnInitialize()
 				if pr then pr:Refresh() end
 			end)
 
+		self:AddCheckbox(category, "RetPulse_TooltipClassBorder", "tooltipClassBorder",
+			"Class-colored tooltip border", "Tint the mouseover GameTooltip border with the hovered player's class color.", function()
+				local pr = ns:GetModule("PortraitRing")
+				if pr then pr:Refresh() end
+			end)
+
 		self:AddCheckbox(category, "RetPulse_Sound", "sound",
 			"SWAP NOW sound", "Soft click when echoes hit cap and it is time to twist.")
 
 		self:AddCheckbox(category, "RetPulse_AlertSounds", "alertSounds",
 			"Alert sounds (Interrupt / Proc / Face)", "Play subtle audio cues on FACE!, INTERRUPT, and PROC! alerts.")
 
-		local scale = Settings.RegisterAddOnSetting(category, "RetPulse_Scale", "scale", ns.db,
-			Settings.VarType.Number, "Scale", 1.0)
-		self.settings["scale"] = scale
-		local sliderOptions = Settings.CreateSliderOptions(0.5, 2.0, 0.05)
-		if MinimalSliderWithSteppersMixin and MinimalSliderWithSteppersMixin.Label then
-			sliderOptions:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right)
-		end
-		Settings.CreateSlider(category, scale, sliderOptions, "HUD scale.")
-		scale:SetValueChangedCallback(function()
-			ns.ApplyScale()
-		end)
+		self:AddSlider(category, "RetPulse_Scale", "scale",
+			"Scale", 0.5, 2.0, 0.05, "HUD scale.", function()
+				ns.ApplyScale()
+			end)
 
 		if layout and CreateSettingsButtonInitializer then
 			pcall(function()
@@ -421,6 +408,25 @@ function Config:AddCheckbox(category, name, variable, label, tooltip, onChange)
 		Settings.VarType.Boolean, label, defaultValue == true)
 	self.settings[variable] = setting
 	Settings.CreateCheckbox(category, setting, tooltip)
+	if onChange then
+		setting:SetValueChangedCallback(function()
+			onChange()
+		end)
+	end
+	return setting
+end
+
+function Config:AddSlider(category, name, variable, label, minVal, maxVal, step, tooltip, onChange)
+	local defaultValue = ns.DEFAULTS and ns.DEFAULTS[variable]
+	if defaultValue == nil then defaultValue = minVal end
+	local setting = Settings.RegisterAddOnSetting(category, name, variable, ns.db,
+		Settings.VarType.Number, label, defaultValue)
+	self.settings[variable] = setting
+	local sliderOptions = Settings.CreateSliderOptions(minVal, maxVal, step)
+	if MinimalSliderWithSteppersMixin and MinimalSliderWithSteppersMixin.Label then
+		sliderOptions:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right)
+	end
+	Settings.CreateSlider(category, setting, sliderOptions, tooltip)
 	if onChange then
 		setting:SetValueChangedCallback(function()
 			onChange()

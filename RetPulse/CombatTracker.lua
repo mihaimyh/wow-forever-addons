@@ -18,6 +18,11 @@ local ECHO_AURA_ID = 1310735
 local SEAL_DURATION = 30
 local MISS_WINDOW = 0.9
 local SafeBool = ns.SafeBool
+local IsSpellKnownByName = ns.IsSpellKnownByName
+local NormalizePlayerName = ns.NormalizePlayerName
+local SamePlayerName = ns.SamePlayerName
+local GetPlayerNameKeys = ns.GetPlayerNameKeys
+local SafeNormalizedUnitName = ns.SafeNormalizedUnitName
 
 local function WallTime()
 	if time then return time() end
@@ -25,34 +30,33 @@ local function WallTime()
 	return math.floor(GetTime())
 end
 
-local function NormalizeUnitName(name)
-	if type(name) ~= "string" or ns.IsSecret(name) then return nil end
-	local stripped = name:gsub("%s*%(%*%)$", ""):gsub("%s*%-.+$", "")
-	if strtrim then
-		stripped = strtrim(stripped)
-	else
-		stripped = stripped:gsub("^%s+", ""):gsub("%s+$", "")
-	end
-	if stripped == "" or stripped == "Unknown" or (UNKNOWNOBJECT and stripped == UNKNOWNOBJECT) then
-		return nil
-	end
-	return stripped
-end
-
-local function SamePlayerName(a, b)
-	if not ns.IsReadable(a) or not ns.IsReadable(b) then return false end
-	if type(a) ~= "string" or type(b) ~= "string" or a == "" or b == "" then return false end
-	if a == b then return true end
-	return a:sub(1, #b + 1) == (b .. " ") or b:sub(1, #a + 1) == (a .. " ")
-end
-
 local function IsPersistentUnitToken(unit)
 	return type(unit) == "string" and unit ~= "" and unit ~= "target"
 end
 
-local function FirstNameOf(name)
-	if not ns.IsReadable(name) or type(name) ~= "string" or name == "" then return nil end
-	return name:match("^(%S+)%s+")
+local function BaseBlessingName(name)
+	if type(name) ~= "string" then return nil end
+	return (name:gsub("^Greater ", ""))
+end
+
+local function ApplyGroupDutyOrder(order, otherGroupBlessings, now)
+	if not otherGroupBlessings or next(otherGroupBlessings) == nil then
+		return order
+	end
+	local preferred = {}
+	local deferred = {}
+	for _, spellName in ipairs(order) do
+		local exp = otherGroupBlessings[spellName]
+		if exp and exp > now then
+			deferred[#deferred + 1] = spellName
+		else
+			preferred[#preferred + 1] = spellName
+		end
+	end
+	for _, spellName in ipairs(deferred) do
+		preferred[#preferred + 1] = spellName
+	end
+	return preferred
 end
 
 CombatTracker.echoes = 0
@@ -76,19 +80,38 @@ function CombatTracker:OnLogin()
 	self.castBuffedByGuid = {}
 	self.castBuffedByUnit = {}
 	self.castBuffedByClass = {}
+	self.castBuffedSpellByName = {}
+	self.castBuffedSpellByGuid = {}
+	self.castBuffedSpellByUnit = {}
+	self.castBuffedSpellByClass = {}
+	self.castOwnBlessings = {}
+	self.otherBlessingsOnSelf = {}
+	self.otherBlessingsByUnit = {}
+	self.otherBlessingsByClass = {}
+	self.otherPaladinGroupBlessings = {}
+	self.inferredOtherKingsDuty = false
+	self.otherAurasOnPlayer = {}
+	self.otherSubgroupAuras = {}
+	self.ownActiveAura = nil
+	self.auraScanValid = false
 	self.buffSkipUntil = {}
 	self.lastSentBlessingTarget = nil
 	self.lastSentBlessingAt = nil
+	self.lastSuggestedSelfBlessing = nil
+	self.lastSuggestedSelfBlessingAt = nil
 	if ns.db and type(ns.db.lastOwnBlessing) == "table" then
 		local saved = ns.db.lastOwnBlessing
 		local rem = (type(saved.expiresAt) == "number") and (saved.expiresAt - WallTime()) or 0
 		if type(saved.name) == "string" and rem > 0 and rem <= 960 then
+			local exp = GetTime() + rem
 			self.activeBlessings = self.activeBlessings or {}
 			self.ownBlessings = self.ownBlessings or {}
 			self.ownBlessingExpiry = self.ownBlessingExpiry or {}
 			self.activeBlessings[saved.name] = true
 			self.ownBlessings[saved.name] = true
-			self.ownBlessingExpiry[saved.name] = GetTime() + rem
+			self.ownBlessingExpiry[saved.name] = exp
+			local base = BaseBlessingName(saved.name)
+			if base then self.castOwnBlessings[base] = exp end
 		else
 			ns.db.lastOwnBlessing = nil
 		end
@@ -118,7 +141,7 @@ function CombatTracker:OnLogin()
 
 	ns:On("UNIT_SPELLCAST_SENT", function(_, unit, targetName)
 		if unit == "player" and ns.IsReadable(targetName) and type(targetName) == "string" and targetName ~= "" then
-			self.lastSentBlessingTarget = NormalizeUnitName(targetName)
+			self.lastSentBlessingTarget = NormalizePlayerName(targetName)
 			self.lastSentBlessingAt = GetTime()
 		end
 	end)
@@ -127,11 +150,16 @@ function CombatTracker:OnLogin()
 		if unit == "player" then
 			self.notFacingUntil = nil
 			self:OnSpellCast(spellID)
+		elseif not InCombatLockdown() and type(unit) == "string" and not ns.IsSecret(unit)
+			and (unit:match("^party%d+$") or unit:match("^raid%d+$")) then
+			self:OnGroupSpellCast(unit, spellID)
 		end
 	end)
 
 	ns:On("GROUP_ROSTER_UPDATE", function()
 		self.castBuffedByUnit = {}
+		self.castBuffedSpellByUnit = {}
+		self.otherSubgroupAuras = {}
 	end)
 
 	ns:On("PLAYER_ENTERING_WORLD", function()
@@ -139,11 +167,24 @@ function CombatTracker:OnLogin()
 		self.castBuffedByGuid = {}
 		self.castBuffedByUnit = {}
 		self.castBuffedByClass = {}
+		self.castBuffedSpellByName = {}
+		self.castBuffedSpellByGuid = {}
+		self.castBuffedSpellByUnit = {}
+		self.castBuffedSpellByClass = {}
+		self.otherBlessingsOnSelf = {}
+		self.otherBlessingsByUnit = {}
+		self.otherBlessingsByClass = {}
+		self.otherPaladinGroupBlessings = {}
+		self.inferredOtherKingsDuty = false
+		self.otherAurasOnPlayer = {}
+		self.otherSubgroupAuras = {}
 		self.buffSkipUntil = {}
 		self:ClearLastSuggestedBuff()
 		self:ClearLastClickedBuff()
 		self.lastSentBlessingTarget = nil
 		self.lastSentBlessingAt = nil
+		self.lastSuggestedSelfBlessing = nil
+		self.lastSuggestedSelfBlessingAt = nil
 		self.aurasSecret = ns.AreAurasSecret and ns.AreAurasSecret() or false
 		if self.aurasSecret or self:IsInBattleground() then
 			if not self:HasValidOwnBlessing() then
@@ -238,21 +279,43 @@ function CombatTracker:OnLogin()
 		if type(message) ~= "string" or ns.IsSecret(message) then return end
 		local lower = message:lower()
 
-		if not InCombatLockdown() and self.lastSuggestedBuffUnit and (GetTime() - (self.lastSuggestedBuffAt or 0)) <= 2.0 then
-			local isBuffFail = lower:find("out of range", 1, true) ~= nil
-				or lower:find("line of sight", 1, true) ~= nil
-				or lower:find("dead", 1, true) ~= nil
-				or lower:find("invalid target", 1, true) ~= nil
-				or lower:find("too far", 1, true) ~= nil
-			if isBuffFail then
-				self.buffSkipUntil = self.buffSkipUntil or {}
-				local untilAt = GetTime() + 10.0
-				if self.lastSuggestedBuffGuid then self.buffSkipUntil[self.lastSuggestedBuffGuid] = untilAt end
-				if self.lastSuggestedBuffName then self.buffSkipUntil[self.lastSuggestedBuffName] = untilAt end
-				if IsPersistentUnitToken(self.lastSuggestedBuffUnit) then
-					self.buffSkipUntil[self.lastSuggestedBuffUnit] = untilAt
+		if not InCombatLockdown() then
+			local now = GetTime()
+			local isMorePowerful = (SPELL_FAILED_AURA_BOUNCED and message == SPELL_FAILED_AURA_BOUNCED)
+				or lower:find("more powerful", 1, true) ~= nil
+			if isMorePowerful then
+				if self.lastSuggestedBuffUnit and self.lastSuggestedBuffSpell and (now - (self.lastSuggestedBuffAt or 0)) <= 2.5 then
+					self:RecordOtherBlessingForTarget(
+						self.lastSuggestedBuffGuid,
+						self.lastSuggestedBuffName,
+						self.lastSuggestedBuffUnit,
+						nil,
+						self.lastSuggestedBuffSpell,
+						300,
+						false
+					)
+					self:ClearLastSuggestedBuff()
+				elseif self.lastSuggestedSelfBlessing and (now - (self.lastSuggestedSelfBlessingAt or 0)) <= 2.5 then
+					self:RecordOtherBlessingOnSelf(self.lastSuggestedSelfBlessing, 300)
+					self.lastSuggestedSelfBlessing = nil
+					self.lastSuggestedSelfBlessingAt = nil
 				end
-				self:ClearLastSuggestedBuff()
+			elseif self.lastSuggestedBuffUnit and (now - (self.lastSuggestedBuffAt or 0)) <= 2.0 then
+				local isBuffFail = lower:find("out of range", 1, true) ~= nil
+					or lower:find("line of sight", 1, true) ~= nil
+					or lower:find("dead", 1, true) ~= nil
+					or lower:find("invalid target", 1, true) ~= nil
+					or lower:find("too far", 1, true) ~= nil
+				if isBuffFail then
+					self.buffSkipUntil = self.buffSkipUntil or {}
+					local untilAt = now + 10.0
+					if self.lastSuggestedBuffGuid then self.buffSkipUntil[self.lastSuggestedBuffGuid] = untilAt end
+					if self.lastSuggestedBuffName then self.buffSkipUntil[self.lastSuggestedBuffName] = untilAt end
+					if IsPersistentUnitToken(self.lastSuggestedBuffUnit) then
+						self.buffSkipUntil[self.lastSuggestedBuffUnit] = untilAt
+					end
+					self:ClearLastSuggestedBuff()
+				end
 			end
 		end
 
@@ -330,7 +393,11 @@ function CombatTracker:OnLogin()
 		self.activeBlessings = {}
 		self.ownBlessings = {}
 		self.ownBlessingExpiry = {}
+		self.castOwnBlessings = {}
+		self.otherBlessingsOnSelf = {}
 		self.activeAuras = {}
+		self.otherAurasOnPlayer = {}
+		self.ownActiveAura = nil
 		self.hasOwnAura = false
 		self.activeSeal = nil
 		self.activeSealID = nil
@@ -491,27 +558,312 @@ local NON_STAT_BLESSINGS = {
 	["Blessing of Salvation"] = true,
 }
 
+local STAT_BLESSING_NAMES = {
+	ns.SPELLS.BLESSING_KINGS,
+	"Greater " .. ns.SPELLS.BLESSING_KINGS,
+	ns.SPELLS.BLESSING_MIGHT,
+	"Greater " .. ns.SPELLS.BLESSING_MIGHT,
+	ns.SPELLS.BLESSING_WISDOM,
+	"Greater " .. ns.SPELLS.BLESSING_WISDOM,
+}
+
+local PALADIN_AURA_NAMES = {
+	ns.SPELLS.AURA_RETRIBUTION,
+	ns.SPELLS.AURA_SANCTITY,
+	ns.SPELLS.AURA_DEVOTION,
+	ns.SPELLS.AURA_CONCENTRATION,
+}
+
+local function IsAccessibleAuraTable(aura)
+	if type(aura) ~= "table" or ns.IsSecret(aura) then return false end
+	if canaccesstable ~= nil and not canaccesstable(aura) then return false end
+	return true
+end
+
+local function IsSpellAuraSecret(spellIdentifier)
+	if not C_Secrets or not C_Secrets.ShouldSpellAuraBeSecret then return false end
+	local ok, sec = pcall(C_Secrets.ShouldSpellAuraBeSecret, spellIdentifier)
+	return ok and ns.IsReadable(sec) and sec == true
+end
+
+local function QueryNamedHelpfulAura(unit, spellName)
+	if not C_UnitAuras or not unit or not spellName then return nil end
+	if IsSpellAuraSecret(spellName) then return nil end
+	if C_UnitAuras.GetAuraDataBySpellName then
+		local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, unit, spellName, "HELPFUL")
+		if ok and IsAccessibleAuraTable(aura) then
+			return aura
+		end
+	end
+	if C_UnitAuras.GetUnitAuraBySpellID and C_Spell and C_Spell.GetSpellIDForSpellIdentifier then
+		local okId, spellID = pcall(C_Spell.GetSpellIDForSpellIdentifier, spellName)
+		if okId and type(spellID) == "number" and not ns.IsSecret(spellID) and not IsSpellAuraSecret(spellID) then
+			local ok, aura = pcall(C_UnitAuras.GetUnitAuraBySpellID, unit, spellID)
+			if ok and IsAccessibleAuraTable(aura) then
+				return aura
+			end
+		end
+	end
+	return nil
+end
+
+local function ExtractAuraName(aura, fallbackName)
+	if not IsAccessibleAuraTable(aura) then return nil end
+	local okN, name = pcall(function() return aura.name end)
+	if okN and type(name) == "string" and not ns.IsSecret(name) and name ~= "" then
+		return name
+	end
+	if fallbackName and (not okN or name == nil) then
+		return fallbackName
+	end
+	return nil
+end
+
 local function IsAuraFromPlayer(aura)
 	if type(aura) ~= "table" then return false, true end
+	local okP, fromFlag = pcall(function() return aura.isFromPlayerOrPlayerPet end)
+	if okP and ns.IsReadable(fromFlag) and type(fromFlag) == "boolean" then
+		return fromFlag == true, false
+	end
 	local okS, src = pcall(function() return aura.sourceUnit end)
-	if okS and type(src) == "string" and not ns.IsSecret(src) then
+	if okS and type(src) == "string" and not ns.IsSecret(src) and src ~= "" then
 		if src == "player" or src == "pet" then
 			return true, false
 		end
 		if UnitIsUnit then
 			local okU, same = pcall(UnitIsUnit, src, "player")
-			if okU and ns.IsReadable(same) then
+			if okU and ns.IsReadable(same) and type(same) == "boolean" then
 				return same == true, false
 			end
 		else
 			return false, false
 		end
-	end
-	local okP, fromFlag = pcall(function() return aura.isFromPlayerOrPlayerPet end)
-	if okP and ns.IsReadable(fromFlag) and type(fromFlag) == "boolean" then
-		return fromFlag and true or false, false
+		local sg = ns.SafeUnitGUID(src)
+		local pg = ns.SafeUnitGUID("player")
+		if sg and pg then
+			return sg == pg, false
+		end
+		local sNorm = SafeNormalizedUnitName(src)
+		local pNorm = SafeNormalizedUnitName("player")
+		if sNorm and pNorm then
+			return SamePlayerName(sNorm, pNorm), false
+		end
 	end
 	return false, true
+end
+
+function CombatTracker:HasOtherPaladinInGroup()
+	return ns.ForEachGroupUnit(function(u)
+		if SafeBool(UnitExists, u) == true and SafeBool(UnitIsUnit, u, "player") ~= true
+			and ns.SafeUnitClass(u) == "PALADIN" then
+			return true
+		end
+	end) == true
+end
+
+local EARLY_REFRESH_SECONDS = 60
+
+local function IsBuffExpiringSoon(expiry)
+	if ns.db and ns.db.buffRefreshEarly == false then return false end
+	if not ns.IsReadable(expiry) or type(expiry) ~= "number" or expiry <= 0 then return false end
+	return (expiry - GetTime()) <= EARLY_REFRESH_SECONDS
+end
+
+function CombatTracker:WasOwnBlessingCast(blessingName)
+	local base = BaseBlessingName(blessingName)
+	if not base or not self.castOwnBlessings then return false end
+	local exp = self.castOwnBlessings[base]
+	return exp ~= nil and exp > GetTime() and not IsBuffExpiringSoon(exp)
+end
+
+function CombatTracker:RecordOtherBlessingOnSelf(spellName, dur)
+	local base = BaseBlessingName(spellName)
+	if not base then return end
+	local now = GetTime()
+	self.otherBlessingsOnSelf = self.otherBlessingsOnSelf or {}
+	self.otherBlessingsOnSelf[base] = now + (dur or 300)
+
+	local greater = "Greater " .. base
+	local hadOwn = (self.castOwnBlessings and self.castOwnBlessings[base] ~= nil)
+		or (self.ownBlessings and (self.ownBlessings[base] or self.ownBlessings[greater]))
+	if hadOwn then
+		if self.castOwnBlessings then self.castOwnBlessings[base] = nil end
+		if self.ownBlessings then
+			self.ownBlessings[base] = nil
+			self.ownBlessings[greater] = nil
+		end
+		if self.ownBlessingExpiry then
+			self.ownBlessingExpiry[base] = nil
+			self.ownBlessingExpiry[greater] = nil
+		end
+		if self.activeBlessings then
+			self.activeBlessings[base] = true
+		end
+		if ns.db and type(ns.db.lastOwnBlessing) == "table"
+			and BaseBlessingName(ns.db.lastOwnBlessing.name) == base then
+			ns.db.lastOwnBlessing = nil
+		end
+		if not self:HasValidOwnBlessing() then
+			self.needsBlessingAfterDeath = true
+		end
+	end
+end
+
+function CombatTracker:RecordOtherBlessingForTarget(guid, normName, unitToken, classToken, spellName, dur, isGreater)
+	local base = BaseBlessingName(spellName)
+	if not base then return end
+	local exp = GetTime() + (dur or 300)
+	self.otherBlessingsByUnit = self.otherBlessingsByUnit or {}
+
+	local nameKeys = GetPlayerNameKeys(normName)
+	local keys = {}
+	if guid then keys[#keys + 1] = guid end
+	for _, key in ipairs(nameKeys) do
+		keys[#keys + 1] = key
+	end
+	if IsPersistentUnitToken(unitToken) then
+		keys[#keys + 1] = unitToken
+	end
+
+	for _, key in ipairs(keys) do
+		self.otherBlessingsByUnit[key] = self.otherBlessingsByUnit[key] or {}
+		self.otherBlessingsByUnit[key][base] = exp
+	end
+
+	local overwritten = (guid and self.castBuffedSpellByGuid and self.castBuffedSpellByGuid[guid] == base)
+		or (IsPersistentUnitToken(unitToken) and self.castBuffedSpellByUnit and self.castBuffedSpellByUnit[unitToken] == base)
+	if not overwritten and self.castBuffedSpellByName then
+		for _, key in ipairs(nameKeys) do
+			if self.castBuffedSpellByName[key] == base then
+				overwritten = true
+				break
+			end
+		end
+	end
+	if overwritten then
+		if guid then
+			if self.castBuffedByGuid then self.castBuffedByGuid[guid] = nil end
+			if self.castBuffedSpellByGuid then self.castBuffedSpellByGuid[guid] = nil end
+		end
+		for _, key in ipairs(nameKeys) do
+			if self.castBuffedByName then self.castBuffedByName[key] = nil end
+			if self.castBuffedSpellByName then self.castBuffedSpellByName[key] = nil end
+		end
+		if IsPersistentUnitToken(unitToken) then
+			if self.castBuffedByUnit then self.castBuffedByUnit[unitToken] = nil end
+			if self.castBuffedSpellByUnit then self.castBuffedSpellByUnit[unitToken] = nil end
+		end
+	end
+
+	if isGreater and classToken then
+		self.otherBlessingsByClass = self.otherBlessingsByClass or {}
+		self.otherBlessingsByClass[classToken] = self.otherBlessingsByClass[classToken] or {}
+		self.otherBlessingsByClass[classToken][base] = exp
+		if self.castBuffedSpellByClass and self.castBuffedSpellByClass[classToken] == base then
+			if self.castBuffedByClass then self.castBuffedByClass[classToken] = nil end
+			self.castBuffedSpellByClass[classToken] = nil
+		end
+	end
+end
+
+function CombatTracker:IsUnitInPlayerSubgroup(unit)
+	if not unit or SafeBool(UnitIsUnit, unit, "player") == true then return false end
+	if SafeBool(IsInRaid) ~= true then
+		return type(unit) == "string" and unit:match("^party%d+$") ~= nil
+	end
+
+	local idx = type(unit) == "string" and tonumber(unit:match("^raid(%d+)$")) or nil
+	if not idx or not GetRaidRosterInfo then return false end
+	local okT, _, _, targetSubgroup = pcall(GetRaidRosterInfo, idx)
+	if not okT or not ns.IsReadable(targetSubgroup) or type(targetSubgroup) ~= "number" then
+		return false
+	end
+
+	local playerNorm = SafeNormalizedUnitName("player")
+	local total = GetNumGroupMembers and GetNumGroupMembers() or 40
+	for i = 1, math.min(total, 40) do
+		local okP, rName, _, pSub = pcall(GetRaidRosterInfo, i)
+		if okP and ns.IsReadable(pSub) and type(pSub) == "number" then
+			local isMe = SafeBool(UnitIsUnit, "raid" .. i, "player") == true
+			if not isMe and playerNorm and ns.IsReadable(rName) and type(rName) == "string" then
+				isMe = SamePlayerName(NormalizePlayerName(rName), playerNorm)
+			end
+			if isMe then
+				return pSub == targetSubgroup
+			end
+		end
+	end
+	return false
+end
+
+function CombatTracker:GetOwnActiveAuraName()
+	if GetShapeshiftForm then
+		local okF, form = pcall(GetShapeshiftForm)
+		if okF and ns.IsReadable(form) and type(form) == "number" then
+			if form == 0 then
+				return nil
+			end
+			if form > 0 and GetShapeshiftFormInfo then
+				local okI, _, _, _, spellID = pcall(GetShapeshiftFormInfo, form)
+				if okI and ns.IsReadable(spellID) and type(spellID) == "number" then
+					local nm = ns.GetSpellNameByID(spellID)
+					if nm and self:IsAuraName(nm) then
+						return nm
+					end
+				end
+			end
+		end
+	end
+	return self.ownActiveAura
+end
+
+function CombatTracker:OnGroupSpellCast(casterUnit, spellID)
+	local spellName = ns.GetSpellNameByID(spellID)
+	if not spellName then return end
+	if SafeBool(UnitIsUnit, casterUnit, "player") == true then return end
+
+	if self:IsAuraName(spellName) then
+		if not self:IsUnitInPlayerSubgroup(casterUnit) then return end
+		local casterKey = ns.SafeUnitGUID(casterUnit)
+			or SafeNormalizedUnitName(casterUnit)
+			or casterUnit
+		self.otherSubgroupAuras = self.otherSubgroupAuras or {}
+		self.otherSubgroupAuras[casterKey] = spellName
+		return
+	end
+
+	if not self:IsStatBlessingName(spellName) then return end
+
+	local base = BaseBlessingName(spellName)
+	local isGreater = spellName:find("^Greater ") ~= nil
+	local dur = isGreater and 900 or 300
+	local exp = GetTime() + dur
+
+	self.otherPaladinGroupBlessings = self.otherPaladinGroupBlessings or {}
+	self.otherPaladinGroupBlessings[base] = exp
+	if base == ns.SPELLS.BLESSING_KINGS then
+		self.inferredOtherKingsDuty = false
+	end
+
+	local tUnit = casterUnit .. "target"
+	if SafeBool(UnitExists, tUnit) == true and SafeBool(UnitIsFriend, "player", tUnit) == true then
+		if SafeBool(UnitIsUnit, tUnit, "player") == true then
+			self:RecordOtherBlessingOnSelf(spellName, dur)
+			return
+		end
+		local tGuid = ns.SafeUnitGUID(tUnit)
+		local tNorm = SafeNormalizedUnitName(tUnit)
+		local tClass = ns.SafeUnitClass(tUnit)
+		local persistentUnit = ns.ForEachGroupUnit(function(u)
+			if SafeBool(UnitExists, u) == true and SafeBool(UnitIsUnit, u, tUnit) == true then
+				return u
+			end
+		end)
+		self:RecordOtherBlessingForTarget(tGuid, tNorm, persistentUnit, tClass, spellName, dur, isGreater)
+		if isGreater and tClass == "PALADIN" then
+			self:RecordOtherBlessingOnSelf(spellName, dur)
+		end
+	end
 end
 
 function CombatTracker:RefreshSeal()
@@ -519,88 +871,126 @@ function CombatTracker:RefreshSeal()
 		-- Auras are unreadable while tainted in combat; preserve cast-tracked state.
 		return
 	end
-	if ns.AreAurasSecret and ns.AreAurasSecret() then
-		-- Inside Battlegrounds auras stay secret even out of combat; keep cast-tracked state.
-		self.aurasSecret = true
-		return
-	end
-	if not C_UnitAuras or not C_UnitAuras.GetAuraDataByIndex then return end
+	if not C_UnitAuras then return end
 
+	local globalSecret = (ns.AreAurasSecret and ns.AreAurasSecret()) == true
 	-- Rank-proof: the buff's spell ID changes per rank, its name does not.
 	-- If any aura entry errors or returns secret data, this scan proves
 	-- nothing and must not wipe what the cast tracker already knows.
 	local sawReadable = false
+	local sawNamedReadable = false
 	local sawSecret = false
 	local foundSeal = false
 	local scanComplete = false
 	local foundOwnAura = false
+	local foundOwnAuraName = nil
 	local foundRighteousFury = false
 	local foundAuras = {}
+	local foundOtherAuras = {}
 	local foundBlessings = {}
 	local foundOwnBlessings = {}
 	local foundOwnBlessingExpiry = {}
-	for i = 1, 40 do
-		local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
-		if not ok then
-			sawSecret = true
-			break
+	local foundOtherBlessingExpiry = {}
+
+	local function ConsumePlayerAura(aura, fallbackName)
+		local name = ExtractAuraName(aura, fallbackName)
+		if not name then
+			return false
 		end
-		if not aura then
-			-- A clean, readable end of the list (even an empty one) proves the
-			-- player has no further buffs, so a cancelled seal can be cleared.
-			scanComplete = true
-			break
-		end
-		if ns.IsSecret(aura) then
-			sawSecret = true
-		else
-			local okN, name = pcall(function() return aura.name end)
-			if not okN then
-				sawSecret = true
-			elseif name ~= nil and not ns.IsSecret(name) then
-				sawReadable = true
-				local fromPlayer, sourceUnknown = IsAuraFromPlayer(aura)
-				if name == ns.SPELLS.RIGHTEOUS_FURY then
-					foundRighteousFury = true
-				elseif self:IsStatBlessingName(name) then
-					foundBlessings[name] = true
-					if fromPlayer or sourceUnknown then
-						foundOwnBlessings[name] = true
-						local okE, expiry = pcall(function() return aura.expirationTime end)
-						if okE and ns.IsReadable(expiry) and type(expiry) == "number" and expiry > 0 then
-							foundOwnBlessingExpiry[name] = expiry
-						end
-					end
-				elseif self:IsAuraName(name) then
-					foundAuras[name] = true
-					if fromPlayer then foundOwnAura = true end
-				elseif not foundSeal and self:IsSealName(name) then
-					foundSeal = true
-					self.activeSeal = name
-					self.activeSealID = aura.spellId
-					self.seenSeals[name] = true
-					local okE, expiry = pcall(function() return aura.expirationTime end)
-					if okE and ns.IsReadable(expiry) and expiry > GetTime() then
-						self.sealExpiresAt = expiry
-					else
-						-- Auras may report 0 for "no expiration"; never treat that as expired.
-						self.sealExpiresAt = GetTime() + SEAL_DURATION
-					end
+		local fromPlayer, sourceUnknown = IsAuraFromPlayer(aura)
+		local okE, expiry = pcall(function() return aura.expirationTime end)
+		local validExpiry = (okE and ns.IsReadable(expiry) and type(expiry) == "number" and expiry > 0) and expiry or nil
+		if name == ns.SPELLS.RIGHTEOUS_FURY then
+			foundRighteousFury = true
+		elseif self:IsStatBlessingName(name) then
+			foundBlessings[name] = true
+			local treatAsOwn = fromPlayer
+			if not treatAsOwn and sourceUnknown then
+				treatAsOwn = self:WasOwnBlessingCast(name) or not self:HasOtherPaladinInGroup()
+			end
+			if treatAsOwn then
+				foundOwnBlessings[name] = true
+				if validExpiry then
+					foundOwnBlessingExpiry[name] = validExpiry
 				end
-			elseif name ~= nil and ns.IsSecret(name) then
+			else
+				foundOtherBlessingExpiry[name] = validExpiry or 0
+			end
+		elseif self:IsAuraName(name) then
+			foundAuras[name] = true
+			if fromPlayer then
+				foundOwnAura = true
+				foundOwnAuraName = name
+			else
+				foundOtherAuras[name] = true
+			end
+		elseif not foundSeal and self:IsSealName(name) then
+			foundSeal = true
+			local prevSeal = self.activeSeal
+			self.activeSeal = name
+			self.activeSealID = aura.spellId
+			self.seenSeals[name] = true
+			if validExpiry and validExpiry > GetTime() then
+				self.sealExpiresAt = validExpiry
+			elseif prevSeal ~= name or not self.sealExpiresAt then
+				-- Auras may report 0 for "no expiration"; never treat that as expired,
+				-- and never overwrite an already cast-tracked timer for the same seal.
+				self.sealExpiresAt = GetTime() + SEAL_DURATION
+			end
+		end
+		return true
+	end
+
+	if not globalSecret and C_UnitAuras.GetAuraDataByIndex then
+		for i = 1, 40 do
+			local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
+			if not ok then
+				sawSecret = true
+				break
+			end
+			if not aura then
+				-- A clean, readable end of the list (even an empty one) proves the
+				-- player has no further buffs, so a cancelled seal can be cleared.
+				scanComplete = true
+				break
+			end
+			if ns.IsSecret(aura) then
+				sawSecret = true
+			elseif ConsumePlayerAura(aura) then
+				sawReadable = true
+			else
 				sawSecret = true
 			end
 		end
 	end
 
-	-- Out of combat when auras are readable: update blessings & aura state.
-	-- If secret/errored (e.g. inside a Battleground), keep cast-tracked state intact.
-	if not InCombatLockdown() and not sawSecret and (sawReadable or scanComplete) then
+	if globalSecret or sawSecret then
+		for _, bName in ipairs(STAT_BLESSING_NAMES) do
+			local aura = QueryNamedHelpfulAura("player", bName)
+			if aura and ConsumePlayerAura(aura, bName) then
+				sawNamedReadable = true
+			end
+		end
+		for _, aName in ipairs(PALADIN_AURA_NAMES) do
+			local aura = QueryNamedHelpfulAura("player", aName)
+			if aura and ConsumePlayerAura(aura, aName) then
+				sawNamedReadable = true
+			end
+		end
+	end
+
+	-- Out of combat when auras are completely readable: replace blessings & aura state.
+	-- On partial or secret scans (e.g. inside a Battleground), keep cast-tracked state
+	-- intact and merge any individually readable NeverSecret buffs/auras.
+	if not InCombatLockdown() and not globalSecret and not sawSecret and (sawReadable or scanComplete) then
 		self.aurasSecret = false
 		self.activeBlessings = foundBlessings
 		self.ownBlessings = foundOwnBlessings
 		self.ownBlessingExpiry = foundOwnBlessingExpiry
 		self.activeAuras = foundAuras
+		self.otherAurasOnPlayer = foundOtherAuras
+		self.ownActiveAura = foundOwnAuraName
+		self.auraScanValid = true
 		self.hasOwnAura = foundOwnAura
 		self.hasRighteousFury = foundRighteousFury
 		if next(foundOwnBlessings) ~= nil then
@@ -624,8 +1014,46 @@ function CombatTracker:RefreshSeal()
 			self.activeSealID = nil
 			self.sealExpiresAt = nil
 		end
-	elseif sawSecret then
-		self.aurasSecret = true
+	else
+		self.aurasSecret = globalSecret or (sawSecret and not sawReadable)
+		self.auraScanValid = false
+		if sawReadable or sawNamedReadable then
+			local now = GetTime()
+			self.activeBlessings = self.activeBlessings or {}
+			self.ownBlessings = self.ownBlessings or {}
+			self.ownBlessingExpiry = self.ownBlessingExpiry or {}
+			self.castOwnBlessings = self.castOwnBlessings or {}
+			for bName in pairs(foundBlessings) do
+				self.activeBlessings[bName] = true
+				local base = BaseBlessingName(bName)
+				if foundOwnBlessings[bName] then
+					self.ownBlessings[bName] = true
+					local exp = foundOwnBlessingExpiry[bName]
+					if exp then
+						self.ownBlessingExpiry[bName] = exp
+						if base then self.castOwnBlessings[base] = exp end
+					end
+					self.needsBlessingAfterDeath = false
+				else
+					local exp = foundOtherBlessingExpiry[bName]
+					local rem = (type(exp) == "number" and exp > now) and (exp - now) or 300
+					self:RecordOtherBlessingOnSelf(bName, rem)
+				end
+			end
+			self.activeAuras = self.activeAuras or {}
+			self.otherAurasOnPlayer = self.otherAurasOnPlayer or {}
+			for aName in pairs(foundAuras) do
+				self.activeAuras[aName] = true
+				if foundOtherAuras[aName] then
+					self.otherAurasOnPlayer[aName] = true
+				end
+			end
+			if foundOwnAura then
+				self.hasOwnAura = true
+				self.ownActiveAura = foundOwnAuraName
+				self.needsAuraAfterDeath = false
+			end
+		end
 	end
 end
 
@@ -653,53 +1081,37 @@ end
 -- cast events and spell IDs stay readable even when aura names are secret.
 function CombatTracker:ResolveClassForTargetName(targetNorm)
 	if not targetNorm or not UnitClass then return nil end
-	local pNorm = UnitName and NormalizeUnitName(UnitName("player")) or nil
+	local pNorm = SafeNormalizedUnitName("player")
 	if pNorm and SamePlayerName(targetNorm, pNorm) then
-		local okC, _, token = pcall(UnitClass, "player")
-		return okC and ns.IsReadable(token) and token or nil
+		return ns.SafeUnitClass("player")
 	end
-	if SafeBool(UnitExists, "target") == true and UnitName then
-		local tNorm = NormalizeUnitName(UnitName("target"))
+	if SafeBool(UnitExists, "target") == true then
+		local tNorm = SafeNormalizedUnitName("target")
 		if SamePlayerName(tNorm, targetNorm) then
-			local okC, _, token = pcall(UnitClass, "target")
-			if okC and ns.IsReadable(token) then return token end
+			local token = ns.SafeUnitClass("target")
+			if token then return token end
 		end
 	end
-	if SafeBool(IsInGroup) == true and UnitName then
-		local inRaid = SafeBool(IsInRaid) == true
-		local total = GetNumGroupMembers and GetNumGroupMembers() or 0
-		local prefix = inRaid and "raid" or "party"
-		local maxUnits = inRaid and math.min(total, 40) or math.min(total, 4)
-		for idx = 1, maxUnits do
-			local u = prefix .. idx
-			if SafeBool(UnitExists, u) == true then
-				local uNorm = NormalizeUnitName(UnitName(u))
-				if SamePlayerName(uNorm, targetNorm) then
-					local okC, _, token = pcall(UnitClass, u)
-					if okC and ns.IsReadable(token) then return token end
-				end
+	return ns.ForEachGroupUnit(function(u)
+		if SafeBool(UnitExists, u) == true then
+			local uNorm = SafeNormalizedUnitName(u)
+			if SamePlayerName(uNorm, targetNorm) then
+				return ns.SafeUnitClass(u)
 			end
 		end
-	end
-	return nil
+	end)
 end
 
 function CombatTracker:NoteBuffClick(unit, unitName, spellName)
 	self.lastClickedBuffUnit = unit
-	if unit == "player" and UnitName then
-		self.lastClickedBuffName = NormalizeUnitName(UnitName("player"))
+	if unit == "player" then
+		self.lastClickedBuffName = SafeNormalizedUnitName("player")
 	else
-		self.lastClickedBuffName = NormalizeUnitName(unitName)
+		self.lastClickedBuffName = NormalizePlayerName(unitName)
 	end
 	self.lastClickedBuffSpell = spellName
 	self.lastClickedBuffAt = GetTime()
-	self.lastClickedBuffGuid = nil
-	if unit and UnitGUID then
-		local okG, g = pcall(UnitGUID, unit)
-		if okG and ns.IsReadable(g) and g ~= "" then
-			self.lastClickedBuffGuid = g
-		end
-	end
+	self.lastClickedBuffGuid = ns.SafeUnitGUID(unit)
 end
 
 function CombatTracker:OnSpellCast(spellID)
@@ -718,7 +1130,7 @@ function CombatTracker:OnSpellCast(spellID)
 	if name == ns.SPELLS.BLESSING_FREEDOM or name == ns.SPELLS.BLESSING_PROTECTION then
 		local now = GetTime()
 		local sentTarget = (self.lastSentBlessingTarget and (now - (self.lastSentBlessingAt or 0)) <= 2.0) and self.lastSentBlessingTarget or nil
-		local playerNorm = UnitName and NormalizeUnitName(UnitName("player")) or nil
+		local playerNorm = SafeNormalizedUnitName("player")
 		local clickedTeammate = self.lastClickedBuffUnit and self.lastClickedBuffUnit ~= "player" and self.lastClickedBuffSpell == name
 			and (now - (self.lastClickedBuffAt or 0)) <= 2.5
 		local targetFriend = (not sentTarget) and SafeBool(UnitExists, "target") == true and SafeBool(UnitIsFriend, "player", "target") == true
@@ -732,6 +1144,7 @@ function CombatTracker:OnSpellCast(spellID)
 			end
 			self.ownBlessings = {}
 			self.ownBlessingExpiry = {}
+			self.castOwnBlessings = {}
 			self.needsBlessingAfterDeath = true
 			if ns.db then ns.db.lastOwnBlessing = nil end
 		end
@@ -775,41 +1188,29 @@ function CombatTracker:OnSpellCast(spellID)
 			end
 		end
 
-		if targetNorm and not targetUnit and SafeBool(IsInGroup) == true and UnitName then
-			local inRaid = SafeBool(IsInRaid) == true
-			local total = GetNumGroupMembers and GetNumGroupMembers() or 0
-			local prefix = inRaid and "raid" or "party"
-			local maxUnits = inRaid and math.min(total, 40) or math.min(total, 4)
-			for idx = 1, maxUnits do
-				local u = prefix .. idx
+		if targetNorm and not targetUnit then
+			local matchedUnit, matchedGuid = ns.ForEachGroupUnit(function(u)
 				if SafeBool(UnitExists, u) == true then
-					local uNorm = NormalizeUnitName(UnitName(u))
+					local uNorm = SafeNormalizedUnitName(u)
 					if uNorm and SamePlayerName(uNorm, targetNorm) then
-						targetUnit = u
-						if UnitGUID then
-							local okG, g = pcall(UnitGUID, u)
-							if okG and ns.IsReadable(g) and g ~= "" then targetGuid = g end
-						end
-						break
+						return u, ns.SafeUnitGUID(u)
 					end
 				end
+			end)
+			if matchedUnit then
+				targetUnit = matchedUnit
+				targetGuid = matchedGuid or targetGuid
 			end
 		end
 
 		if not targetNorm and not targetUnit and SafeBool(UnitExists, "target") == true and SafeBool(UnitIsFriend, "player", "target") == true then
-			if UnitName then targetNorm = NormalizeUnitName(UnitName("target")) end
-			if UnitGUID then
-				local okG, g = pcall(UnitGUID, "target")
-				if okG and ns.IsReadable(g) and g ~= "" then targetGuid = g end
-			end
+			targetNorm = SafeNormalizedUnitName("target")
+			targetGuid = ns.SafeUnitGUID("target")
 			targetUnit = "target"
 			via = "target"
-		elseif not targetNorm and not targetUnit and UnitName then
-			targetNorm = NormalizeUnitName(UnitName("player"))
-			if UnitGUID then
-				local okG, g = pcall(UnitGUID, "player")
-				if okG and ns.IsReadable(g) and g ~= "" then targetGuid = g end
-			end
+		elseif not targetNorm and not targetUnit then
+			targetNorm = SafeNormalizedUnitName("player")
+			targetGuid = ns.SafeUnitGUID("player")
 			via = "self"
 		end
 
@@ -817,15 +1218,46 @@ function CombatTracker:OnSpellCast(spellID)
 		self.castBuffedByGuid = self.castBuffedByGuid or {}
 		self.castBuffedByUnit = self.castBuffedByUnit or {}
 		self.castBuffedByClass = self.castBuffedByClass or {}
-		if targetNorm then
-			self.castBuffedByName[targetNorm] = exp
-			local first = FirstNameOf(targetNorm)
-			if first then self.castBuffedByName[first] = exp end
+		self.castBuffedSpellByName = self.castBuffedSpellByName or {}
+		self.castBuffedSpellByGuid = self.castBuffedSpellByGuid or {}
+		self.castBuffedSpellByUnit = self.castBuffedSpellByUnit or {}
+		self.castBuffedSpellByClass = self.castBuffedSpellByClass or {}
+		local baseSpell = BaseBlessingName(name)
+		local targetKeys = GetPlayerNameKeys(targetNorm)
+		for _, key in ipairs(targetKeys) do
+			self.castBuffedByName[key] = exp
+			self.castBuffedSpellByName[key] = baseSpell
 		end
-		if clickedNorm then self.castBuffedByName[clickedNorm] = exp end
-		if suggestedNorm then self.castBuffedByName[suggestedNorm] = exp end
-		if targetGuid then self.castBuffedByGuid[targetGuid] = exp end
-		if IsPersistentUnitToken(targetUnit) then self.castBuffedByUnit[targetUnit] = exp end
+		if clickedNorm then
+			self.castBuffedByName[clickedNorm] = exp
+			self.castBuffedSpellByName[clickedNorm] = baseSpell
+		end
+		if suggestedNorm then
+			self.castBuffedByName[suggestedNorm] = exp
+			self.castBuffedSpellByName[suggestedNorm] = baseSpell
+		end
+		if targetGuid then
+			self.castBuffedByGuid[targetGuid] = exp
+			self.castBuffedSpellByGuid[targetGuid] = baseSpell
+		end
+		if IsPersistentUnitToken(targetUnit) then
+			self.castBuffedByUnit[targetUnit] = exp
+			self.castBuffedSpellByUnit[targetUnit] = baseSpell
+		end
+
+		if self.otherBlessingsByUnit and baseSpell then
+			if targetGuid and self.otherBlessingsByUnit[targetGuid] then
+				self.otherBlessingsByUnit[targetGuid][baseSpell] = nil
+			end
+			for _, key in ipairs(targetKeys) do
+				if self.otherBlessingsByUnit[key] then
+					self.otherBlessingsByUnit[key][baseSpell] = nil
+				end
+			end
+			if IsPersistentUnitToken(targetUnit) and self.otherBlessingsByUnit[targetUnit] then
+				self.otherBlessingsByUnit[targetUnit][baseSpell] = nil
+			end
+		end
 
 		if self.lastSuggestedBuffUnit and ((targetUnit and targetUnit == self.lastSuggestedBuffUnit)
 			or (targetGuid and targetGuid == self.lastSuggestedBuffGuid)
@@ -847,10 +1279,11 @@ function CombatTracker:OnSpellCast(spellID)
 			classToken = self:ResolveClassForTargetName(targetNorm)
 			if classToken then
 				self.castBuffedByClass[classToken] = exp
+				self.castBuffedSpellByClass[classToken] = baseSpell
 			end
 		end
 
-		local playerNorm = UnitName and NormalizeUnitName(UnitName("player")) or nil
+		local playerNorm = SafeNormalizedUnitName("player")
 		local onSelf = (not targetNorm and not targetUnit)
 			or (targetUnit == "player")
 			or (targetUnit and SafeBool(UnitIsUnit, targetUnit, "player") == true)
@@ -860,12 +1293,38 @@ function CombatTracker:OnSpellCast(spellID)
 			self.activeBlessings = self.activeBlessings or {}
 			self.ownBlessings = self.ownBlessings or {}
 			self.ownBlessingExpiry = self.ownBlessingExpiry or {}
+			self.castOwnBlessings = self.castOwnBlessings or {}
 			self.activeBlessings[name] = true
 			self.ownBlessings[name] = true
 			self.ownBlessingExpiry[name] = exp
+			if baseSpell then
+				self.castOwnBlessings[baseSpell] = exp
+				if self.otherBlessingsOnSelf then
+					self.otherBlessingsOnSelf[baseSpell] = nil
+				end
+			end
 			self.needsBlessingAfterDeath = false
 			if ns.db then
 				ns.db.lastOwnBlessing = { name = name, expiresAt = WallTime() + dur }
+			end
+		end
+		local aurasSecret = (ns.AreAurasSecret and ns.AreAurasSecret()) or self.aurasSecret
+		if aurasSecret and self:HasOtherPaladinInGroup() and ((ns.db and ns.db.preferredBlessing) or "auto") == "auto" then
+			if baseSpell == ns.SPELLS.BLESSING_KINGS then
+				if self.inferredOtherKingsDuty and self.otherPaladinGroupBlessings then
+					self.otherPaladinGroupBlessings[ns.SPELLS.BLESSING_KINGS] = nil
+					self.inferredOtherKingsDuty = false
+				end
+			elseif (baseSpell == ns.SPELLS.BLESSING_MIGHT or baseSpell == ns.SPELLS.BLESSING_WISDOM)
+				and IsSpellKnownByName(ns.SPELLS.BLESSING_KINGS) then
+				self.otherPaladinGroupBlessings = self.otherPaladinGroupBlessings or {}
+				local existing = self.otherPaladinGroupBlessings[ns.SPELLS.BLESSING_KINGS]
+				if not (existing and existing > now and not self.inferredOtherKingsDuty) then
+					self.inferredOtherKingsDuty = true
+					self.otherPaladinGroupBlessings[ns.SPELLS.BLESSING_KINGS] = now + dur
+				else
+					self.otherPaladinGroupBlessings[ns.SPELLS.BLESSING_KINGS] = math.max(existing, now + dur)
+				end
 			end
 		end
 		return
@@ -873,11 +1332,12 @@ function CombatTracker:OnSpellCast(spellID)
 	if self:IsAuraName(name) then
 		self.activeAuras = self.activeAuras or {}
 		self.activeAuras[name] = true
+		self.ownActiveAura = name
 		self.hasOwnAura = true
 		self.needsAuraAfterDeath = false
 		return
 	end
-	if not self:IsSealName(name) then return end
+	if not ns.IsSealBuffCast(spellID, name) then return end
 
 	self.sealCasts = (self.sealCasts or 0) + 1
 	self.lastCastName = name
@@ -911,15 +1371,6 @@ function CombatTracker:IsAuraName(name)
 	return type(name) == "string" and name:find(" Aura$") ~= nil
 end
 
-local IsSpellKnownByName = ns.IsSpellKnownByName
-local EARLY_REFRESH_SECONDS = 60
-
-local function IsBuffExpiringSoon(expiry)
-	if ns.db and ns.db.buffRefreshEarly == false then return false end
-	if not ns.IsReadable(expiry) or type(expiry) ~= "number" or expiry <= 0 then return false end
-	return (expiry - GetTime()) <= EARLY_REFRESH_SECONDS
-end
-
 function CombatTracker:ResolveBlessingSpell(baseSpell)
 	if not baseSpell then return nil end
 	if (not ns.db or ns.db.preferGreaterBlessings ~= false) and IsInRaid and IsInRaid() then
@@ -948,6 +1399,41 @@ function CombatTracker:HasValidOwnBlessing()
 	return false
 end
 
+function CombatTracker:SelectAvailablePaladinSpell(order, opts)
+	opts = opts or {}
+	local list = order
+	if opts.deferByGroupDuty then
+		list = ApplyGroupDutyOrder(order, opts.deferByGroupDuty, opts.now or GetTime())
+	end
+	local blocked = opts.blocked or {}
+	local allowRefresh = opts.allowRefresh or {}
+	local exclude = opts.exclude
+	local checkGreater = opts.checkGreater == true
+	local resolve = opts.resolve
+	local accept = opts.accept
+
+	for _, spellName in ipairs(list) do
+		if spellName ~= exclude and IsSpellKnownByName(spellName) then
+			local isBlocked = (blocked[spellName] and not allowRefresh[spellName])
+			if not isBlocked and checkGreater then
+				local greater = "Greater " .. spellName
+				isBlocked = (blocked[greater] and not allowRefresh[greater])
+			end
+			if not isBlocked then
+				local resolved = resolve and resolve(spellName) or spellName
+				if accept then
+					local ok, stop = accept(resolved, spellName)
+					if ok then return resolved end
+					if stop then return nil end
+				else
+					return resolved
+				end
+			end
+		end
+	end
+	return nil
+end
+
 function CombatTracker:GetMissingBlessing()
 	if InCombatLockdown() then return nil end
 	if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return nil end
@@ -963,7 +1449,18 @@ function CombatTracker:GetMissingBlessing()
 	local pref = (ns.db and ns.db.preferredBlessing) or "auto"
 	if pref == "off" then return nil end
 
-	local active = self.activeBlessings or {}
+	local now = GetTime()
+	local active = {}
+	for k, v in pairs(self.activeBlessings or {}) do
+		if v then active[k] = true end
+	end
+	for bBase, exp in pairs(self.otherBlessingsOnSelf or {}) do
+		if exp and exp > now then
+			active[bBase] = true
+			active["Greater " .. bBase] = true
+		end
+	end
+
 	local own = self.ownBlessings or {}
 	local ownExpiry = self.ownBlessingExpiry or {}
 
@@ -983,13 +1480,18 @@ function CombatTracker:GetMissingBlessing()
 			ns.SPELLS.BLESSING_MIGHT,
 			ns.SPELLS.BLESSING_WISDOM,
 		}
-		for _, spellName in ipairs(order) do
-			local greater = "Greater " .. spellName
-			local blockedByOther = (active[spellName] and not expiringOwn[spellName])
-				or (active[greater] and not expiringOwn[greater])
-			if IsSpellKnownByName(spellName) and not blockedByOther then
-				return self:ResolveBlessingSpell(spellName)
-			end
+		local resolved = self:SelectAvailablePaladinSpell(order, {
+			blocked = active,
+			allowRefresh = expiringOwn,
+			checkGreater = true,
+			deferByGroupDuty = aurasSecret and self.otherPaladinGroupBlessings or nil,
+			now = now,
+			resolve = function(s) return self:ResolveBlessingSpell(s) end,
+		})
+		if resolved then
+			self.lastSuggestedSelfBlessing = resolved
+			self.lastSuggestedSelfBlessingAt = now
+			return resolved
 		end
 		return nil
 	end
@@ -1007,15 +1509,17 @@ function CombatTracker:GetMissingBlessing()
 			or (own[greater] and IsBuffExpiringSoon(ownExpiry[greater]))
 		if not isOwnExpiring then return nil end
 	end
-	return self:ResolveBlessingSpell(desired)
+	local resolved = self:ResolveBlessingSpell(desired)
+	self.lastSuggestedSelfBlessing = resolved
+	self.lastSuggestedSelfBlessingAt = now
+	return resolved
 end
 
 local CASTER_CLASSES = { MAGE = true, PRIEST = true, WARLOCK = true }
 local PHYSICAL_CLASSES = { WARRIOR = true, ROGUE = true }
 
 local function BlessingOrderForUnit(unit)
-	local okC, _, classToken = pcall(UnitClass, unit)
-	classToken = okC and ns.IsReadable(classToken) and classToken or nil
+	local classToken = ns.SafeUnitClass(unit)
 
 	local powerType
 	if UnitPowerType then
@@ -1033,8 +1537,11 @@ local function BlessingOrderForUnit(unit)
 	if classToken and PHYSICAL_CLASSES[classToken] then
 		return { ns.SPELLS.BLESSING_KINGS, ns.SPELLS.BLESSING_MIGHT }
 	end
-	-- Bear/Cat Druids (rage/energy) prefer Might; mana hybrids prefer Wisdom/Might.
+	-- Bear/Cat Druids (rage/energy) prefer Kings -> Might -> Wisdom so a second Paladin still offers Wisdom.
 	if powerType == 1 or powerType == 3 then
+		if classToken == "DRUID" then
+			return { ns.SPELLS.BLESSING_KINGS, ns.SPELLS.BLESSING_MIGHT, ns.SPELLS.BLESSING_WISDOM }
+		end
 		return { ns.SPELLS.BLESSING_KINGS, ns.SPELLS.BLESSING_MIGHT }
 	end
 	if classToken == "HUNTER" then
@@ -1060,31 +1567,29 @@ function CombatTracker:FindMissingBlessingForUnit(unit)
 		return nil
 	end
 
-	local rawName
-	if UnitName then
-		local okN, n = pcall(UnitName, unit)
-		if okN and ns.IsReadable(n) and n ~= "" then
-			rawName = n
-		end
-	end
-	local unitNorm = NormalizeUnitName(rawName)
-
-	local unitGuid
-	if UnitGUID then
-		local okG, g = pcall(UnitGUID, unit)
-		if okG and ns.IsReadable(g) and g ~= "" then
-			unitGuid = g
-		end
-	end
+	local rawName = ns.SafeUnitName(unit)
+	local unitNorm = NormalizePlayerName(rawName)
+	local unitKeys = GetPlayerNameKeys(unitNorm)
+	local unitGuid = ns.SafeUnitGUID(unit)
 
 	local dead = (UnitIsDeadOrGhost and SafeBool(UnitIsDeadOrGhost, unit) ~= false)
 		or (UnitIsDead and SafeBool(UnitIsDead, unit) ~= false)
 		or (UnitIsGhost and SafeBool(UnitIsGhost, unit) ~= false)
 		or false
 	if dead then
-		if unitNorm and self.castBuffedByName then self.castBuffedByName[unitNorm] = nil end
-		if unitGuid and self.castBuffedByGuid then self.castBuffedByGuid[unitGuid] = nil end
+		for _, key in ipairs(unitKeys) do
+			if self.castBuffedByName then self.castBuffedByName[key] = nil end
+			if self.castBuffedSpellByName then self.castBuffedSpellByName[key] = nil end
+			if self.otherBlessingsByUnit then self.otherBlessingsByUnit[key] = nil end
+		end
+		if unitGuid then
+			if self.castBuffedByGuid then self.castBuffedByGuid[unitGuid] = nil end
+			if self.castBuffedSpellByGuid then self.castBuffedSpellByGuid[unitGuid] = nil end
+			if self.otherBlessingsByUnit then self.otherBlessingsByUnit[unitGuid] = nil end
+		end
 		if self.castBuffedByUnit then self.castBuffedByUnit[unit] = nil end
+		if self.castBuffedSpellByUnit then self.castBuffedSpellByUnit[unit] = nil end
+		if self.otherBlessingsByUnit then self.otherBlessingsByUnit[unit] = nil end
 		return nil
 	end
 
@@ -1102,21 +1607,78 @@ function CombatTracker:FindMissingBlessingForUnit(unit)
 	local active = {}
 	local aurasSecret = (ns.AreAurasSecret and ns.AreAurasSecret()) or self.aurasSecret
 
-	local nameExp = unitNorm and self.castBuffedByName and self.castBuffedByName[unitNorm] or nil
-	local guidExp = unitGuid and self.castBuffedByGuid and self.castBuffedByGuid[unitGuid] or nil
-	local unitExp = IsPersistentUnitToken(unit) and self.castBuffedByUnit and self.castBuffedByUnit[unit] or nil
-	local classExp
-	if UnitClass and self.castBuffedByClass then
-		local okC, _, classToken = pcall(UnitClass, unit)
-		if okC and ns.IsReadable(classToken) then
-			classExp = self.castBuffedByClass[classToken]
+	local nameExp = 0
+	if self.castBuffedByName then
+		for _, key in ipairs(unitKeys) do
+			local exp = self.castBuffedByName[key]
+			if exp and exp > nameExp then nameExp = exp end
 		end
 	end
-	local bestCastExp = math.max(nameExp or 0, guidExp or 0, unitExp or 0, classExp or 0)
+	local guidExp = unitGuid and self.castBuffedByGuid and self.castBuffedByGuid[unitGuid] or nil
+	local unitExp = IsPersistentUnitToken(unit) and self.castBuffedByUnit and self.castBuffedByUnit[unit] or nil
+	local classToken = ns.SafeUnitClass(unit)
+	local classExp = (classToken and self.castBuffedByClass) and self.castBuffedByClass[classToken] or nil
+	local bestCastExp = math.max(nameExp, guidExp or 0, unitExp or 0, classExp or 0)
+
+	if self.otherBlessingsByUnit then
+		local keys = { unitGuid, IsPersistentUnitToken(unit) and unit or nil }
+		for _, key in ipairs(unitKeys) do
+			keys[#keys + 1] = key
+		end
+		for _, key in pairs(keys) do
+			local tbl = key and self.otherBlessingsByUnit[key]
+			if type(tbl) == "table" then
+				for bBase, exp in pairs(tbl) do
+					if exp and exp > now then
+						active[bBase] = true
+					end
+				end
+			end
+		end
+	end
+	if classToken and self.otherBlessingsByClass and type(self.otherBlessingsByClass[classToken]) == "table" then
+		for bBase, exp in pairs(self.otherBlessingsByClass[classToken]) do
+			if exp and exp > now then
+				active[bBase] = true
+			end
+		end
+	end
+
+	local function ConsumeUnitBlessingAura(aura, fallbackName)
+		local name = ExtractAuraName(aura, fallbackName)
+		if not name then
+			return false
+		end
+		if self:IsStatBlessingName(name) then
+			local fromPlayer, sourceUnknown = IsAuraFromPlayer(aura)
+			if fromPlayer then
+				local okE, exp = pcall(function() return aura.expirationTime end)
+				if IsBuffExpiringSoon(okE and exp or nil) then
+					-- Expiring own blessing: allow re-buffing instead of treating as covered.
+				else
+					hasOwn = true
+				end
+			elseif sourceUnknown and bestCastExp > now and not IsBuffExpiringSoon(bestCastExp) then
+				hasOwn = true
+			else
+				active[name] = true
+			end
+		end
+		return true
+	end
 
 	if aurasSecret then
 		if bestCastExp > now and not IsBuffExpiringSoon(bestCastExp) then
 			hasOwn = true
+		end
+		if not hasOwn then
+			for _, bName in ipairs(STAT_BLESSING_NAMES) do
+				local aura = QueryNamedHelpfulAura(unit, bName)
+				if aura then
+					ConsumeUnitBlessingAura(aura, bName)
+					if hasOwn then break end
+				end
+			end
 		end
 	else
 		if (bestCastExp - now) > 290 then
@@ -1124,29 +1686,35 @@ function CombatTracker:FindMissingBlessingForUnit(unit)
 		end
 		if not hasOwn then
 			if not C_UnitAuras or not C_UnitAuras.GetAuraDataByIndex then return nil end
+			local sawSecret = false
+			local sawReadable = false
+			local sawNamedReadable = false
 			for i = 1, 40 do
 				local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL")
-				if not ok then return nil end
+				if not ok then
+					sawSecret = true
+					break
+				end
 				if not aura then break end
-				if ns.IsSecret(aura) then return nil end
-				local okN, name = pcall(function() return aura.name end)
-				if not okN or ns.IsSecret(name) then return nil end
-				if name ~= nil and self:IsStatBlessingName(name) then
-					local fromPlayer, sourceUnknown = IsAuraFromPlayer(aura)
-					if fromPlayer then
-						local okE, exp = pcall(function() return aura.expirationTime end)
-						if IsBuffExpiringSoon(okE and exp or nil) then
-							-- Expiring own blessing: allow re-buffing instead of treating as covered.
-						else
-							hasOwn = true
-							break
-						end
-					elseif sourceUnknown and self:IsInBattleground() then
-						hasOwn = true
-						break
-					else
-						active[name] = true
+				if ns.IsSecret(aura) then
+					sawSecret = true
+				elseif ConsumeUnitBlessingAura(aura) then
+					sawReadable = true
+					if hasOwn then break end
+				else
+					sawSecret = true
+				end
+			end
+			if not hasOwn and sawSecret then
+				for _, bName in ipairs(STAT_BLESSING_NAMES) do
+					local aura = QueryNamedHelpfulAura(unit, bName)
+					if aura and ConsumeUnitBlessingAura(aura, bName) then
+						sawNamedReadable = true
+						if hasOwn then break end
 					end
+				end
+				if not hasOwn and not sawReadable and not sawNamedReadable then
+					return nil
 				end
 			end
 		end
@@ -1158,13 +1726,17 @@ function CombatTracker:FindMissingBlessingForUnit(unit)
 	end
 
 	local missingButOutOfRange = false
-	for _, spellName in ipairs(BlessingOrderForUnit(unit)) do
-		if IsSpellKnownByName(spellName) and not active[spellName] and not active["Greater " .. spellName] then
-			local resolved = self:ResolveBlessingSpell(spellName)
+	local resolved = self:SelectAvailablePaladinSpell(BlessingOrderForUnit(unit), {
+		blocked = active,
+		checkGreater = true,
+		deferByGroupDuty = aurasSecret and self.otherPaladinGroupBlessings or nil,
+		now = now,
+		resolve = function(s) return self:ResolveBlessingSpell(s) end,
+		accept = function(candidate)
 			local inRange = false
 			local rangeKnown = false
 			if C_Spell and C_Spell.IsSpellInRange then
-				local okR, r = pcall(C_Spell.IsSpellInRange, resolved, unit)
+				local okR, r = pcall(C_Spell.IsSpellInRange, candidate, unit)
 				if okR and ns.IsReadable(r) then
 					inRange = (r == true)
 					rangeKnown = true
@@ -1184,17 +1756,20 @@ function CombatTracker:FindMissingBlessingForUnit(unit)
 				end
 			end
 			if inRange then
-				local unitName = rawName or unit
-				self.lastSuggestedBuffUnit = unit
-				self.lastSuggestedBuffGuid = unitGuid
-				self.lastSuggestedBuffName = unitNorm
-				self.lastSuggestedBuffSpell = resolved
-				self.lastSuggestedBuffAt = now
-				return resolved, unit, unitName
+				return true, false
 			end
 			missingButOutOfRange = true
-			break
-		end
+			return false, true
+		end,
+	})
+	if resolved then
+		local unitName = rawName or unit
+		self.lastSuggestedBuffUnit = unit
+		self.lastSuggestedBuffGuid = unitGuid
+		self.lastSuggestedBuffName = unitNorm
+		self.lastSuggestedBuffSpell = resolved
+		self.lastSuggestedBuffAt = now
+		return resolved, unit, unitName
 	end
 	if unit == "target" and not missingButOutOfRange and next(active) ~= nil then
 		self.targetBuffCovered = true
@@ -1218,20 +1793,13 @@ function CombatTracker:GetMissingGroupBlessing()
 	if InCombatLockdown() then return nil end
 	if ns.db and ns.db.remindGroupBlessings == false then return nil end
 	if UnitIsDeadOrGhost and SafeBool(UnitIsDeadOrGhost, "player") ~= false then return nil end
-	if SafeBool(IsInGroup) ~= true then return nil end
 
-	local inRaid = SafeBool(IsInRaid) == true
-	local total = GetNumGroupMembers and GetNumGroupMembers() or 0
-	local prefix = inRaid and "raid" or "party"
-	local maxUnits = inRaid and math.min(total, 40) or math.min(total, 4)
-
-	for idx = 1, maxUnits do
-		local spellName, unit, unitName = self:FindMissingBlessingForUnit(prefix .. idx)
+	return ns.ForEachGroupUnit(function(unit)
+		local spellName, resolvedUnit, unitName = self:FindMissingBlessingForUnit(unit)
 		if spellName then
-			return spellName, unit, unitName
+			return spellName, resolvedUnit, unitName
 		end
-	end
-	return nil
+	end)
 end
 
 function CombatTracker:FindDispelForUnit(unit, spellName, canMagic)
@@ -1254,11 +1822,7 @@ function CombatTracker:FindDispelForUnit(unit, spellName, canMagic)
 					end
 				end
 				if inRange then
-					local unitName = "You"
-					if unit ~= "player" then
-						local okN, n = pcall(UnitName, unit)
-						unitName = (okN and ns.IsReadable(n) and n ~= "") and n or unit
-					end
+					local unitName = (unit == "player") and "You" or (ns.SafeUnitName(unit) or unit)
 					return spellName, unit, unitName, dispel
 				end
 			end
@@ -1294,20 +1858,12 @@ function CombatTracker:GetMissingDispel()
 		if s then return s, u, n end
 	end
 
-	if IsInGroup and IsInGroup() then
-		local inRaid = IsInRaid and IsInRaid() or false
-		local total = GetNumGroupMembers and GetNumGroupMembers() or 0
-		local prefix = inRaid and "raid" or "party"
-		local maxUnits = inRaid and math.min(total, 40) or math.min(total, 4)
-		for idx = 1, maxUnits do
-			local unit = prefix .. idx
-			if not (UnitIsUnit and UnitIsUnit(unit, "player")) then
-				s, u, n = self:FindDispelForUnit(unit, spellName, canMagic)
-				if s then return s, u, n end
-			end
+	return ns.ForEachGroupUnit(function(unit)
+		if not (UnitIsUnit and UnitIsUnit(unit, "player")) then
+			local gSpell, gUnit, gName = self:FindDispelForUnit(unit, spellName, canMagic)
+			if gSpell then return gSpell, gUnit, gName end
 		end
-	end
-	return nil
+	end)
 end
 
 function CombatTracker:GetThreatBuffWarning()
@@ -1330,29 +1886,59 @@ function CombatTracker:GetMissingAura()
 	if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return nil end
 	if ns.db and ns.db.remindAura == false then return nil end
 
-	if self.hasOwnAura then return nil end
-	if GetShapeshiftForm then
-		local okF, form = pcall(GetShapeshiftForm)
-		if okF and ns.IsReadable(form) and type(form) == "number" and form > 0 then
-			return nil
+	local otherAuras = {}
+	for auraName, active in pairs(self.otherAurasOnPlayer or {}) do
+		if active then otherAuras[auraName] = true end
+	end
+	for _, auraName in pairs(self.otherSubgroupAuras or {}) do
+		if type(auraName) == "string" then otherAuras[auraName] = true end
+	end
+	if not self.hasOwnAura then
+		for auraName, active in pairs(self.activeAuras or {}) do
+			if active then otherAuras[auraName] = true end
 		end
 	end
-	if ((ns.AreAurasSecret and ns.AreAurasSecret()) or self.aurasSecret) and not self.needsAuraAfterDeath then
-		return nil
+
+	local form = 0
+	if GetShapeshiftForm then
+		local okF, f = pcall(GetShapeshiftForm)
+		if okF and ns.IsReadable(f) and type(f) == "number" then
+			form = f
+		end
+	end
+	local myAura = self:GetOwnActiveAuraName()
+	local aurasSecret = (ns.AreAurasSecret and ns.AreAurasSecret()) or self.aurasSecret
+
+	if aurasSecret then
+		local duplicateInSubgroup = (myAura ~= nil and otherAuras[myAura] == true)
+		if not duplicateInSubgroup then
+			if self.hasOwnAura or form > 0 then return nil end
+			if not self.needsAuraAfterDeath then return nil end
+		end
+	else
+		if self.hasOwnAura then
+			if not (myAura and otherAuras[myAura]) then
+				return nil
+			end
+		elseif form > 0 then
+			if myAura then
+				if not otherAuras[myAura] then return nil end
+			elseif not self.auraScanValid or next(otherAuras) == nil then
+				return nil
+			end
+		end
 	end
 
-	local activeAuras = self.activeAuras or {}
 	local order = {
 		ns.SPELLS.AURA_RETRIBUTION,
 		ns.SPELLS.AURA_SANCTITY,
 		ns.SPELLS.AURA_DEVOTION,
+		ns.SPELLS.AURA_CONCENTRATION,
 	}
-	for _, auraName in ipairs(order) do
-		if IsSpellKnownByName(auraName) and not activeAuras[auraName] then
-			return auraName
-		end
-	end
-	return nil
+	return self:SelectAvailablePaladinSpell(order, {
+		blocked = otherAuras,
+		exclude = myAura,
+	})
 end
 
 function CombatTracker:IsSealAvailable(name)

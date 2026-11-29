@@ -2,6 +2,15 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.4.0] - 2026-11-29
+
+### Added
+- **Class-colored mouseover tooltip border**: tints `GameTooltip` borders with hovered player class colors (including secret hostile players in PvP/combat), with a `tooltipClassBorder` Settings toggle.
+- **Multi-Paladin Battleground Blessing & Aura coordination**: handles secret-aura BG blessing duty (Kings duty deprioritization, overwrite recovery, `"more powerful spell"` bounce pivot, `GetAuraDataBySpellName` NeverSecret queries, Forever surname matching) and subgroup-aware Aura tracking with Concentration Aura fallback.
+
+### Fixed
+- **In-combat Seal expiration & false GCD on Seal procs**: filtered out triggered Seal melee proc casts (such as `Seal of Command` proc `20424` and other known/unlearned Seal-named proc spell IDs via `ns.IsSealBuffCast`) so melee procs no longer reset the 30s Seal expiration timer, trigger a fake 1.5s GCD, or overwrite an active twist; preserved cast-tracked Seal expiry on `0`/secret out-of-combat aura scans; ensured deterministic Seal preview ordering during active GCDs.
+
 ## [2.3.0] - 2026-11-29
 
 ### Added

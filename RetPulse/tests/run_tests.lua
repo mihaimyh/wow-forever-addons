@@ -90,6 +90,7 @@ local function CreateEnv(opts)
 	spellById[19850] = "Blessing of Wisdom"
 	spellById[7294] = "Retribution Aura"
 	spellById[465] = "Devotion Aura"
+	spellById[19746] = "Concentration Aura"
 	spellById[1953] = "Blink"
 	spellById[2061] = "Flash Heal"
 	spellById[20066] = "Repentance"
@@ -307,6 +308,30 @@ local function CreateEnv(opts)
 		tfc.Portrait = tp
 		tf.TargetFrameContainer = tfc
 		env.TargetFrame = tf
+	end
+	if opts.withTooltip then
+		env.Enum.TooltipDataType = { Unit = 2 }
+		local postCalls = {}
+		env.TooltipDataProcessor = {
+			AddTooltipPostCall = function(kind, fn)
+				postCalls[kind] = postCalls[kind] or {}
+				postCalls[kind][#postCalls[kind] + 1] = fn
+			end,
+		}
+		env._tooltipPostCalls = postCalls
+		local borderColor = { 1, 1, 1, 1 }
+		env.GameTooltip.NineSlice = {
+			SetBorderColor = function(_, r, g, b, a)
+				borderColor = { r, g, b, a }
+			end,
+			GetBorderColor = function()
+				return table.unpack(borderColor)
+			end,
+		}
+		env._tooltipUnit = nil
+		env.GameTooltip.GetUnit = function()
+			return env._tooltipUnitName, env._tooltipUnit
+		end
 	end
 	if opts.masqueProvider then
 		env.LibStub = function(name, silent)
@@ -4285,6 +4310,797 @@ Test("88. PortraitRing: Shape-aware Masque integration (Square fallback vs Circl
 	groupCb()
 	AssertEq(pSlot.ring:IsShown(), true, "Disabling Masque group must revert to native circular ring")
 	AssertEq(pSlot.masqueFrame:IsShown(), false, "Disabling Masque group must hide masqueFrame")
+end)
+
+Test("89. PortraitRing: Mouseover GameTooltip border class-colored on players (including secret enemy) & cleanly reset", function()
+	local c = CreateEnv({
+		withTooltip = true,
+	})
+	local pr = c.ns:GetModule("PortraitRing")
+	local unitPost = c.env._tooltipPostCalls[c.env.Enum.TooltipDataType.Unit]
+	Assert(unitPost and #unitPost >= 1, "TooltipDataProcessor.AddTooltipPostCall(Unit) must be registered")
+
+	local mouseoverExists = false
+	local mouseoverIsPlayer = false
+	local mouseoverClass = nil
+	local origExists = c.env.UnitExists
+	local origIsPlayer = c.env.UnitIsPlayer
+	local origClass = c.env.UnitClass
+	local origClassBase = c.env.UnitClassBase
+
+	c.env.UnitExists = function(u)
+		if u == "mouseover" then return mouseoverExists end
+		return origExists(u)
+	end
+	c.env.UnitIsPlayer = function(u)
+		if u == "mouseover" then return mouseoverIsPlayer end
+		return origIsPlayer(u)
+	end
+	c.env.UnitClass = function(u)
+		if u == "mouseover" then return mouseoverClass, mouseoverClass, 1 end
+		return origClass(u)
+	end
+	c.env.UnitClassBase = function(u)
+		if u == "mouseover" then return mouseoverClass, 1 end
+		return origClassBase(u)
+	end
+
+	local function FireUnitTooltip(unitToken)
+		c.env._tooltipUnit = unitToken
+		for _, fn in ipairs(unitPost) do
+			fn(c.env.GameTooltip)
+		end
+	end
+
+	-- 1. Friendly/readable Warrior player
+	mouseoverExists = true
+	mouseoverIsPlayer = true
+	mouseoverClass = "WARRIOR"
+	FireUnitTooltip("mouseover")
+	local r, g, b, a = c.env.GameTooltip.NineSlice:GetBorderColor()
+	AssertEq(r, 0.78, "Warrior tooltip border red channel")
+	AssertEq(g, 0.61, "Warrior tooltip border green channel")
+	AssertEq(b, 0.43, "Warrior tooltip border blue channel")
+	AssertEq(a, 1, "Warrior tooltip border alpha")
+
+	-- 2. Enemy player with secret class token
+	local secretMage = setmetatable({ __secret = true, val = "MAGE" }, {
+		__tostring = function() error("secret") end,
+	})
+	mouseoverClass = secretMage
+	FireUnitTooltip("mouseover")
+	r, g, b, a = c.env.GameTooltip.NineSlice:GetBorderColor()
+	AssertEq(r.val, 0.25, "Secret enemy Mage tooltip border red channel must pass through")
+	AssertEq(g.val, 0.78, "Secret enemy Mage tooltip border green channel must pass through")
+	AssertEq(b.val, 0.92, "Secret enemy Mage tooltip border blue channel must pass through")
+
+	-- 3. Hovering an NPC resets border back to white (1, 1, 1, 1)
+	mouseoverIsPlayer = false
+	mouseoverClass = "WARRIOR"
+	FireUnitTooltip("mouseover")
+	r, g, b, a = c.env.GameTooltip.NineSlice:GetBorderColor()
+	AssertEq(r, 1, "NPC tooltip must reset border red to 1")
+	AssertEq(g, 1, "NPC tooltip must reset border green to 1")
+	AssertEq(b, 1, "NPC tooltip must reset border blue to 1")
+
+	-- 4. When RetPulse did NOT tint (e.g. item tooltip border), OnTooltipCleared / OnHide must leave it untouched
+	c.env.GameTooltip.NineSlice:SetBorderColor(0.64, 0.21, 0.93, 1)
+	local clearedHook = c.env.GameTooltip:GetScript("hook_OnTooltipCleared")
+	local hideHook = c.env.GameTooltip:GetScript("hook_OnHide")
+	Assert(type(clearedHook) == "function", "OnTooltipCleared hook must be registered")
+	Assert(type(hideHook) == "function", "OnHide hook must be registered")
+	clearedHook(c.env.GameTooltip)
+	r, g, b = c.env.GameTooltip.NineSlice:GetBorderColor()
+	AssertEq(r, 0.64, "Non-player item tooltip border must not be overwritten on OnTooltipCleared")
+
+	-- Tint for player then clear on OnHide
+	mouseoverIsPlayer = true
+	mouseoverClass = "DRUID"
+	FireUnitTooltip("mouseover")
+	hideHook(c.env.GameTooltip)
+	r, g, b, a = c.env.GameTooltip.NineSlice:GetBorderColor()
+	AssertEq(r, 1, "OnHide must reset player-tinted tooltip border back to 1")
+
+	-- 5. Disabling tooltipClassBorder skips tinting and resets active tint
+	FireUnitTooltip("mouseover")
+	c.ns.db.tooltipClassBorder = false
+	pr:Refresh()
+	r = c.env.GameTooltip.NineSlice:GetBorderColor()
+	AssertEq(r, 1, "Disabling tooltipClassBorder must reset active tooltip border")
+	FireUnitTooltip("mouseover")
+	r = c.env.GameTooltip.NineSlice:GetBorderColor()
+	AssertEq(r, 1, "Disabled tooltipClassBorder must not tint new unit tooltips")
+end)
+
+Test("90. Multi-Paladin BG with unreadable/secret sourceUnit & secret UnitIsUnit suggests second blessing (Wisdom)", function()
+	local unitAuras = {
+		player = { { name = "Blessing of Might", spellId = 19834, sourceUnit = nil, expirationTime = 4600 } },
+		raid1  = { { name = "Blessing of Might", spellId = 19834, sourceUnit = "raid3", expirationTime = 4600 } },
+		raid2  = { { name = "Blessing of Might", spellId = 19834, sourceUnit = nil, expirationTime = 4600 } },
+		raid3  = { { name = "Blessing of Might", spellId = 19834, sourceUnit = "raid3", expirationTime = 4600 } },
+	}
+	local c = CreateEnv({
+		playerLevel = 29,
+		inCombat = false,
+		targetExists = false,
+		knownSpells = {
+			["Blessing of Might"] = 19834,
+			["Blessing of Wisdom"] = 19850,
+		},
+		usableSpells = {
+			["Blessing of Might"] = true,
+			["Blessing of Wisdom"] = true,
+		},
+	})
+	c.env.IsInInstance = function() return true, "pvp" end
+	c.env.IsInGroup = function() return true end
+	c.env.IsInRaid = function() return true end
+	c.env.GetNumGroupMembers = function() return 4 end
+	c.env.UnitExists = function(u) return u == "player" or u == "raid1" or u == "raid2" or u == "raid3" or u == "raid4" end
+	c.env.UnitIsConnected = function() return true end
+	c.env.UnitIsVisible = function() return true end
+	c.env.UnitIsDeadOrGhost = function() return false end
+	local secretBool = setmetatable({ __secret = true }, { __tostring = function() error("secret") end })
+	c.env.UnitIsUnit = function(a, b)
+		if a == "raid4" and b == "player" then return true end
+		if a == "raid3" and b == "player" then return secretBool end
+		return a == b
+	end
+	c.env.UnitName = function(u)
+		if u == "player" or u == "raid4" then return "Mormant Sfintit" end
+		if u == "raid1" then return "Eo Hawk" end
+		if u == "raid2" then return "Khyra Shadow" end
+		if u == "raid3" then return "Pala Kill" end
+		return nil
+	end
+	c.env.UnitGUID = function(u)
+		if u == "player" or u == "raid4" then return "Player-1-SELF" end
+		if u == "raid1" then return "Player-1-R1" end
+		if u == "raid2" then return "Player-1-R2" end
+		if u == "raid3" then return "Player-1-R3" end
+		return nil
+	end
+	c.env.UnitClass = function(u)
+		if u == "player" or u == "raid4" or u == "raid3" then return "Paladin", "PALADIN", 2 end
+		if u == "raid1" then return "Hunter", "HUNTER", 3 end
+		if u == "raid2" then return "Druid", "DRUID", 11 end
+		return "Paladin", "PALADIN", 2
+	end
+	c.env.UnitPowerType = function(u)
+		if u == "raid2" then return 1 end -- Bear Druid
+		return 0
+	end
+	c.env.C_UnitAuras.GetAuraDataByIndex = function(unit, idx)
+		local list = unitAuras[unit]
+		return list and list[idx] or nil
+	end
+	c.env.C_Spell.IsSpellInRange = function() return true end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	tracker:RefreshSeal()
+
+	-- 1. Self has another Paladin's Might with unreadable sourceUnit -> must suggest Blessing of Wisdom
+	AssertEq(tracker:GetMissingBlessing(), "Blessing of Wisdom", "Self with other Paladin's Might (sourceUnit=nil) must suggest Wisdom")
+
+	-- Player casts Blessing of Wisdom on self -> reminder clears even if sourceUnit stays nil
+	unitAuras.player[2] = { name = "Blessing of Wisdom", spellId = 19850, sourceUnit = nil, expirationTime = 4600 }
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Mormant Sfintit", "s1", 19850)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s1", 19850)
+	tracker:RefreshSeal()
+	AssertEq(tracker:GetMissingBlessing(), nil, "Self blessing reminder clears once player cast Wisdom")
+
+	-- 2. Hunter (raid1) has Might from raid3 (secret UnitIsUnit) -> must suggest Wisdom, NOT skip!
+	local sp1, u1 = tracker:GetMissingGroupBlessing()
+	AssertEq(sp1, "Blessing of Wisdom", "Hunter raid1 with other Paladin's Might must be offered Blessing of Wisdom")
+	AssertEq(u1, "raid1", "First unbuffed teammate is raid1")
+
+	-- Buff raid1 -> next is Bear Druid (raid2) with sourceUnit=nil Might -> must still offer Wisdom!
+	tracker:NoteBuffClick("raid1", "Eo Hawk", "Blessing of Wisdom")
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Eo Hawk", "s2", 19850)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s2", 19850)
+	unitAuras.raid1[2] = { name = "Blessing of Wisdom", spellId = 19850, sourceUnit = "player", expirationTime = 4600 }
+
+	local sp2, u2 = tracker:GetMissingGroupBlessing()
+	AssertEq(sp2, "Blessing of Wisdom", "Bear Druid raid2 with other Paladin's Might must be offered Blessing of Wisdom")
+	AssertEq(u2, "raid2", "Next teammate is Bear Druid raid2")
+
+	-- Buff raid2 & raid3 (other Paladin) -> group blessing clears
+	tracker:NoteBuffClick("raid2", "Khyra Shadow", "Blessing of Wisdom")
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Khyra Shadow", "s3", 19850)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s3", 19850)
+	unitAuras.raid2[2] = { name = "Blessing of Wisdom", spellId = 19850, sourceUnit = "player", expirationTime = 4600 }
+
+	local sp3, u3 = tracker:GetMissingGroupBlessing()
+	AssertEq(sp3, "Blessing of Wisdom", "Other Paladin raid3 with Might must also be offered Wisdom")
+	AssertEq(u3, "raid3", "Next teammate is Paladin raid3")
+end)
+
+Test("91. Multi-Paladin secret-aura BG: group Kings duty deprioritization & overwrite recovery", function()
+	local unitTargets = {}
+	local c = CreateEnv({
+		playerLevel = 40,
+		inCombat = false,
+		targetExists = false,
+		knownSpells = {
+			["Blessing of Kings"] = 20217,
+			["Blessing of Might"] = 19834,
+			["Blessing of Wisdom"] = 19850,
+		},
+		usableSpells = {
+			["Blessing of Kings"] = true,
+			["Blessing of Might"] = true,
+			["Blessing of Wisdom"] = true,
+		},
+	})
+	c.env.IsInInstance = function() return true, "pvp" end
+	c.env.C_Secrets = { ShouldAurasBeSecret = function() return true end }
+	c.env.C_UnitAuras.GetAuraDataByIndex = function()
+		error("Auras secret")
+	end
+	c.env.IsInGroup = function() return true end
+	c.env.IsInRaid = function() return true end
+	c.env.GetNumGroupMembers = function() return 4 end
+	c.env.UnitExists = function(u)
+		if u == "player" or u == "raid1" or u == "raid2" or u == "raid3" or u == "raid4" then return true end
+		return unitTargets[u] ~= nil
+	end
+	c.env.UnitIsConnected = function() return true end
+	c.env.UnitIsVisible = function() return true end
+	c.env.UnitIsDeadOrGhost = function() return false end
+	c.env.UnitIsFriend = function() return true end
+	c.env.UnitIsUnit = function(a, b)
+		if unitTargets[a] then a = unitTargets[a] end
+		if unitTargets[b] then b = unitTargets[b] end
+		if a == "raid4" then a = "player" end
+		if b == "raid4" then b = "player" end
+		return a == b
+	end
+	c.env.UnitName = function(u)
+		if unitTargets[u] then u = unitTargets[u] end
+		if u == "player" or u == "raid4" then return "Mormant Sfintit" end
+		if u == "raid1" then return "Pala Kill" end
+		if u == "raid2" then return "Nukerizer" end
+		if u == "raid3" then return "Dahl" end
+		return nil
+	end
+	c.env.UnitGUID = function(u)
+		if unitTargets[u] then u = unitTargets[u] end
+		return "Player-1-" .. tostring(u)
+	end
+	c.env.UnitClass = function(u)
+		if unitTargets[u] then u = unitTargets[u] end
+		if u == "player" or u == "raid4" or u == "raid1" then return "Paladin", "PALADIN", 2 end
+		if u == "raid2" then return "Mage", "MAGE", 8 end
+		if u == "raid3" then return "Warrior", "WARRIOR", 1 end
+		return "Paladin", "PALADIN", 2
+	end
+	c.env.UnitPowerType = function(u)
+		if unitTargets[u] then u = unitTargets[u] end
+		if u == "raid3" then return 1 end
+		return 0
+	end
+	c.env.C_Spell.IsSpellInRange = function() return true end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	c.Fire("PLAYER_ENTERING_WORLD")
+
+	-- Case A: raid1 (other Paladin) casts Blessing of Kings with NO target (mouseover/click-to-cast).
+	-- RetPulse must deprioritize Kings so we buff Might on self & Paladin/Warrior and Wisdom on Mage!
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "raid1", "g1", 20217)
+	AssertEq(tracker:GetMissingBlessing(), "Blessing of Might", "When another Paladin is on Kings duty in BG, self must prefer Might over Kings")
+
+	-- Self casts Might -> raid1 (Paladin) gets Might, raid2 (Mage) gets Wisdom, raid3 (Warrior) gets Might
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Mormant Sfintit", "p1", 19834)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "p1", 19834)
+
+	local spR1, uR1 = tracker:GetMissingGroupBlessing()
+	AssertEq(spR1, "Blessing of Wisdom", "raid1 Paladin (mana) gets Wisdom instead of overwriting Kings")
+	AssertEq(uR1, "raid1", "raid1 checked")
+	tracker:NoteBuffClick("raid1", "Pala Kill", "Blessing of Wisdom")
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Pala Kill", "p2", 19850)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "p2", 19850)
+
+	local spR2, uR2 = tracker:GetMissingGroupBlessing()
+	AssertEq(spR2, "Blessing of Wisdom", "Mage raid2 must get Wisdom instead of overwriting Kings")
+	AssertEq(uR2, "raid2", "raid2 is Mage")
+
+	-- Case B: Player manually cast Kings on raid2, then raid1 casts Kings targeting raid2 (overwrites player's Kings!).
+	-- RetPulse must detect overwrite on raid2 and immediately offer Wisdom on raid2!
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Nukerizer", "p3", 20217)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "p3", 20217)
+	local spBefore, uBefore = tracker:GetMissingGroupBlessing()
+	AssertEq(uBefore, "raid3", "After buffing raid2 with Kings, raid2 is skipped and raid3 (Warrior) is next")
+	AssertEq(spBefore, "Blessing of Might", "Warrior raid3 gets Might instead of Kings")
+
+	unitTargets["raid1target"] = "raid2"
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "raid1", "g2", 20217)
+	local spAfterOverwrite, uAfterOverwrite = tracker:GetMissingGroupBlessing()
+	AssertEq(uAfterOverwrite, "raid2", "After raid1 overwrote player's Kings on raid2, raid2 needs another blessing again")
+	AssertEq(spAfterOverwrite, "Blessing of Wisdom", "raid2 must be offered Wisdom instead of re-overwriting Kings")
+end)
+
+Test("92. Multi-Paladin secret-aura BG: 'more powerful spell' bounce immediately pivots to next blessing", function()
+	local c = CreateEnv({
+		playerLevel = 29,
+		inCombat = false,
+		targetExists = false,
+		knownSpells = {
+			["Blessing of Might"] = 19834,
+			["Blessing of Wisdom"] = 19850,
+		},
+		usableSpells = {
+			["Blessing of Might"] = true,
+			["Blessing of Wisdom"] = true,
+		},
+	})
+	c.env.IsInInstance = function() return true, "pvp" end
+	c.env.C_Secrets = { ShouldAurasBeSecret = function() return true end }
+	c.env.C_UnitAuras.GetAuraDataByIndex = function()
+		error("Auras secret")
+	end
+	c.env.IsInGroup = function() return true end
+	c.env.IsInRaid = function() return true end
+	c.env.GetNumGroupMembers = function() return 2 end
+	c.env.UnitExists = function(u) return u == "player" or u == "raid1" or u == "raid2" end
+	c.env.UnitIsConnected = function() return true end
+	c.env.UnitIsVisible = function() return true end
+	c.env.UnitIsDeadOrGhost = function() return false end
+	c.env.UnitIsUnit = function(a, b)
+		if a == "raid1" then a = "player" end
+		if b == "raid1" then b = "player" end
+		return a == b
+	end
+	c.env.UnitName = function(u)
+		if u == "player" or u == "raid1" then return "Mormant Sfintit" end
+		if u == "raid2" then return "Eo Hawk" end
+		return nil
+	end
+	c.env.UnitGUID = function(u) return "Player-1-" .. tostring(u) end
+	c.env.UnitClass = function(u)
+		if u == "raid2" then return "Hunter", "HUNTER", 3 end
+		return "Paladin", "PALADIN", 2
+	end
+	c.env.C_Spell.IsSpellInRange = function() return true end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	c.Fire("PLAYER_ENTERING_WORLD")
+
+	-- 1. Self blessing bounces with "A more powerful spell is already active" -> pivots to Wisdom
+	AssertEq(tracker:GetMissingBlessing(), "Blessing of Might", "Self starts with Might")
+	c.Fire("UI_ERROR_MESSAGE", 1, "A more powerful spell is already active")
+	AssertEq(tracker:GetMissingBlessing(), "Blessing of Wisdom", "Self bounce must pivot immediately to Wisdom")
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Mormant Sfintit", "s1", 19850)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s1", 19850)
+
+	-- 2. Group teammate (Hunter raid2) bounces Might -> pivots immediately to Wisdom on raid2!
+	local sp1, u1 = tracker:GetMissingGroupBlessing()
+	AssertEq(sp1, "Blessing of Might", "Hunter raid2 starts with Might")
+	AssertEq(u1, "raid2", "Target is raid2")
+	c.Fire("UI_ERROR_MESSAGE", 1, "A more powerful spell is already active")
+	local sp2, u2 = tracker:GetMissingGroupBlessing()
+	AssertEq(u2, "raid2", "Hunter raid2 must NOT be skipped after bounce")
+	AssertEq(sp2, "Blessing of Wisdom", "Hunter raid2 must pivot immediately to Wisdom")
+end)
+
+Test("93. Multi-Paladin Aura override & Concentration Aura fallback even when GetShapeshiftForm > 0", function()
+	local activeForm = 2
+	local formSpells = { [1] = 465, [2] = 7294, [3] = 19746 }
+	local c = CreateEnv({
+		playerLevel = 29,
+		inCombat = false,
+		targetExists = false,
+		knownSpells = {
+			["Retribution Aura"] = 7294,
+			["Devotion Aura"] = 465,
+			["Concentration Aura"] = 19746,
+			["Blessing of Kings"] = 20217,
+		},
+		usableSpells = {
+			["Retribution Aura"] = true,
+			["Devotion Aura"] = true,
+			["Concentration Aura"] = true,
+			["Blessing of Kings"] = true,
+		},
+		playerAuras = {
+			{ name = "Blessing of Kings", spellId = 20217, sourceUnit = "player", expirationTime = 4600 },
+			-- Another Paladin's Retribution Aura overrides player's Retribution Aura!
+			{ name = "Retribution Aura", spellId = 7294, sourceUnit = "party1", expirationTime = 0 },
+		},
+	})
+	c.env.GetShapeshiftForm = function() return activeForm end
+	c.env.GetShapeshiftFormInfo = function(idx) return "tex", true, true, formSpells[idx] end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	-- 1. Stance bar has Retribution Aura active (form=2), but party1's Retribution Aura is the one on player
+	AssertEq(tracker:GetMissingAura(), "Devotion Aura", "Overridden Retribution Aura must suggest Devotion Aura even when GetShapeshiftForm > 0")
+
+	-- 2. Other Paladins cover BOTH Retribution Aura & Devotion Aura -> suggests Concentration Aura
+	c.SetPlayerAuras({
+		{ name = "Blessing of Kings", spellId = 20217, sourceUnit = "player", expirationTime = 4600 },
+		{ name = "Retribution Aura", spellId = 7294, sourceUnit = "party1", expirationTime = 0 },
+		{ name = "Devotion Aura", spellId = 465, sourceUnit = "party2", expirationTime = 0 },
+	})
+	c.Fire("UNIT_AURA", "player")
+	AssertEq(tracker:GetMissingAura(), "Concentration Aura", "When Retribution and Devotion are covered by party Paladins, suggest Concentration Aura")
+
+	-- 3. Player switches stance to Concentration Aura -> clears
+	activeForm = 3
+	c.SetPlayerAuras({
+		{ name = "Blessing of Kings", spellId = 20217, sourceUnit = "player", expirationTime = 4600 },
+		{ name = "Retribution Aura", spellId = 7294, sourceUnit = "party1", expirationTime = 0 },
+		{ name = "Devotion Aura", spellId = 465, sourceUnit = "party2", expirationTime = 0 },
+		{ name = "Concentration Aura", spellId = 19746, sourceUnit = "player", expirationTime = 0 },
+	})
+	c.Fire("UNIT_AURA", "player")
+	AssertEq(tracker:GetMissingAura(), nil, "Once player activates own Concentration Aura, reminder clears")
+end)
+
+Test("94. Subgroup-aware secret-aura BG Aura coordination ignores other raid subgroups & catches same-subgroup duplicate", function()
+	local activeForm = 2
+	local formSpells = { [1] = 465, [2] = 7294, [3] = 19746 }
+	local roster = {
+		[3] = { name = "OtherGroupPala", subgroup = 1 },
+		[7] = { name = "Pala Kill", subgroup = 2 },
+		[10] = { name = "Mormant Sfintit", subgroup = 2 },
+	}
+	local c = CreateEnv({
+		playerLevel = 29,
+		inCombat = false,
+		targetExists = false,
+		knownSpells = {
+			["Retribution Aura"] = 7294,
+			["Devotion Aura"] = 465,
+			["Concentration Aura"] = 19746,
+		},
+		usableSpells = {
+			["Retribution Aura"] = true,
+			["Devotion Aura"] = true,
+			["Concentration Aura"] = true,
+		},
+	})
+	c.env.IsInInstance = function() return true, "pvp" end
+	c.env.C_Secrets = { ShouldAurasBeSecret = function() return true end }
+	c.env.C_UnitAuras.GetAuraDataByIndex = function()
+		error("Auras secret")
+	end
+	c.env.IsInGroup = function() return true end
+	c.env.IsInRaid = function() return true end
+	c.env.GetNumGroupMembers = function() return 10 end
+	c.env.UnitName = function(u)
+		if u == "player" or u == "raid10" then return "Mormant Sfintit" end
+		if u == "raid3" then return "OtherGroupPala" end
+		if u == "raid7" then return "Pala Kill" end
+		return nil
+	end
+	c.env.UnitGUID = function(u) return "Player-1-" .. tostring(u) end
+	c.env.UnitIsUnit = function(a, b)
+		if a == "raid10" then a = "player" end
+		if b == "raid10" then b = "player" end
+		return a == b
+	end
+	c.env.GetRaidRosterInfo = function(idx)
+		local r = roster[idx]
+		if not r then return nil end
+		return r.name, 0, r.subgroup, 29, "Paladin", "PALADIN"
+	end
+	c.env.GetShapeshiftForm = function() return activeForm end
+	c.env.GetShapeshiftFormInfo = function(idx) return "tex", true, true, formSpells[idx] end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	c.Fire("PLAYER_ENTERING_WORLD")
+	AssertEq(tracker:GetMissingAura(), nil, "With Retribution Aura active and no subgroup duplicate, no reminder shown")
+
+	-- Paladin in Subgroup 1 casts Retribution Aura -> ignored!
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "raid3", "a1", 7294)
+	AssertEq(tracker:GetMissingAura(), nil, "Paladin in a different raid subgroup must NOT trigger duplicate Aura warning")
+
+	-- Paladin in Subgroup 2 casts Retribution Aura -> duplicate detected!
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "raid7", "a2", 7294)
+	AssertEq(tracker:GetMissingAura(), "Devotion Aura", "Same-subgroup Paladin casting Retribution Aura must prompt switching to Devotion Aura")
+
+	-- Player switches to Devotion Aura -> reminder clears
+	activeForm = 1
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "a3", 465)
+	AssertEq(tracker:GetMissingAura(), nil, "Switching to Devotion Aura clears duplicate Aura warning")
+end)
+
+Test("95. BG NeverSecret blessing query via GetAuraDataBySpellName & mixed secret/readable index scans", function()
+	local secretVal = setmetatable({ __secret = true }, {
+		__tostring = function() error("secret") end,
+	})
+	local globalSecret = true
+	local c = CreateEnv({
+		playerLevel = 29,
+		inCombat = false,
+		targetExists = true,
+		targetHostile = false,
+		knownSpells = {
+			["Blessing of Kings"] = 20217,
+			["Blessing of Might"] = 19834,
+			["Blessing of Wisdom"] = 19850,
+		},
+		usableSpells = {
+			["Blessing of Kings"] = true,
+			["Blessing of Might"] = true,
+			["Blessing of Wisdom"] = true,
+		},
+	})
+	c.env.IsInInstance = function() return true, "pvp" end
+	c.env.IsInGroup = function() return true end
+	c.env.IsInRaid = function() return true end
+	c.env.GetNumGroupMembers = function() return 2 end
+	c.env.UnitExists = function(u) return u == "player" or u == "target" or u == "raid1" or u == "raid2" end
+	c.env.UnitIsPlayer = function(u) return u == "player" or u == "target" or u == "raid1" or u == "raid2" end
+	c.env.UnitCanAttack = function() return false end
+	c.env.UnitIsFriend = function() return true end
+	c.env.UnitIsConnected = function() return true end
+	c.env.UnitIsVisible = function() return true end
+	c.env.UnitIsDeadOrGhost = function() return false end
+	c.env.UnitIsUnit = function(a, b) return a == b end
+	c.env.UnitName = function(u)
+		if u == "player" or u == "raid1" then return "Mormant Sfintit" end
+		if u == "target" or u == "raid2" then return "Oathbreaker Reanimator" end
+		return nil
+	end
+	c.env.UnitGUID = function(u) return "Player-1-" .. tostring(u) end
+	c.env.UnitClass = function(u)
+		if u == "target" or u == "raid2" then return "Warlock", "WARLOCK", 9 end
+		return "Paladin", "PALADIN", 2
+	end
+	c.env.C_Spell.IsSpellInRange = function() return true end
+	c.env.C_Secrets = {
+		ShouldAurasBeSecret = function() return globalSecret end,
+		ShouldSpellAuraBeSecret = function() return false end,
+	}
+	local namedAuras = {
+		player = {
+			["Blessing of Kings"] = { name = "Blessing of Kings", spellId = 20217, isFromPlayerOrPlayerPet = false, sourceUnit = "raid3", expirationTime = 1280 },
+		},
+		target = {
+			["Blessing of Kings"] = { name = "Blessing of Kings", spellId = 20217, isFromPlayerOrPlayerPet = false, sourceUnit = "raid3", expirationTime = 1280 },
+		},
+	}
+	local allowNamed = true
+	c.env.C_UnitAuras.GetAuraDataByIndex = function(u, idx)
+		if globalSecret then
+			error("GetAuraDataByIndex(): Auras secret in BG")
+		end
+		if u == "target" then
+			if idx == 1 then return secretVal end
+			if idx == 2 then return namedAuras.target["Blessing of Kings"] end
+		end
+		return nil
+	end
+	c.env.C_UnitAuras.GetAuraDataBySpellName = function(u, spellName)
+		if not allowNamed then return nil end
+		local tbl = namedAuras[u]
+		return tbl and tbl[spellName] or nil
+	end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	c.Fire("PLAYER_ENTERING_WORLD")
+	tracker.needsBlessingAfterDeath = true
+	tracker:RefreshSeal()
+
+	-- Self has another Paladin's Blessing of Kings via GetAuraDataBySpellName -> suggests Might, not Kings
+	AssertEq(tracker:GetMissingBlessing(), "Blessing of Might", "Named player blessing query must skip another Paladin's Kings and suggest Might")
+
+	-- Warlock target Oathbreaker Reanimator has Kings via GetAuraDataBySpellName -> suggests Wisdom, not Kings!
+	local spTarget = tracker:GetMissingTargetBlessing()
+	AssertEq(spTarget, "Blessing of Wisdom", "Named target blessing query in BG must see Kings on Oathbreaker and suggest Wisdom")
+
+	-- Mixed readable + secret index scan outside strict BG lock: index 1 secret, index 2 readable Kings -> still skips Kings!
+	globalSecret = false
+	allowNamed = false
+	c.Fire("PLAYER_ENTERING_WORLD")
+	local spMixed = tracker:GetMissingTargetBlessing()
+	AssertEq(spMixed, "Blessing of Wisdom", "Single secret aura at index 1 must not abort target blessing scan when Kings is readable at index 2")
+end)
+
+Test("96. Forever surname castBuffedByName fallback & secret-aura BG manual non-Kings duty inference", function()
+	local secretVal = setmetatable({ __secret = true }, {
+		__tostring = function() error("secret") end,
+	})
+	local targetGuidVal = nil
+	local c = CreateEnv({
+		playerLevel = 29,
+		inCombat = false,
+		targetExists = true,
+		targetHostile = false,
+		knownSpells = {
+			["Blessing of Kings"] = 20217,
+			["Blessing of Might"] = 19834,
+			["Blessing of Wisdom"] = 19850,
+		},
+		usableSpells = {
+			["Blessing of Kings"] = true,
+			["Blessing of Might"] = true,
+			["Blessing of Wisdom"] = true,
+		},
+	})
+	c.env.IsInInstance = function() return true, "pvp" end
+	c.env.C_Secrets = { ShouldAurasBeSecret = function() return true end }
+	c.env.C_UnitAuras.GetAuraDataByIndex = function() error("Auras secret") end
+	c.env.IsInGroup = function() return true end
+	c.env.IsInRaid = function() return true end
+	c.env.GetNumGroupMembers = function() return 2 end
+	c.env.UnitExists = function(u) return u == "player" or u == "target" or u == "raid1" or u == "raid2" end
+	c.env.UnitIsPlayer = function(u) return u == "player" or u == "target" or u == "raid1" or u == "raid2" end
+	c.env.UnitCanAttack = function() return false end
+	c.env.UnitIsFriend = function() return true end
+	c.env.UnitIsConnected = function() return true end
+	c.env.UnitIsVisible = function() return true end
+	c.env.UnitIsDeadOrGhost = function() return false end
+	c.env.UnitIsUnit = function(a, b) return a == b end
+	c.env.UnitName = function(u)
+		if u == "player" then return "Mormant Sfintit" end
+		if u == "raid1" then return "Pala Khil" end
+		if u == "target" or u == "raid2" then return "Oathbreaker Reanimator" end
+		return nil
+	end
+	c.env.UnitGUID = function(u)
+		if u == "target" then return targetGuidVal end
+		return "Player-1-" .. tostring(u)
+	end
+	c.env.UnitClass = function(u)
+		if u == "target" or u == "raid2" then return "Warlock", "WARLOCK", 9 end
+		return "Paladin", "PALADIN", 2
+	end
+	c.env.C_Spell.IsSpellInRange = function() return true end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	c.Fire("PLAYER_ENTERING_WORLD")
+
+	-- Case A: Forever surname first-name lookup in castBuffedByName when GUID is secret/nil
+	tracker.castBuffedByName["Oathbreaker"] = c.env.GetTime() + 280
+	AssertEq(tracker:GetMissingTargetBlessing(), nil, "Target with first-name cast record must not be re-suggested Kings")
+
+	-- Case B: Manual non-Kings cast in multi-Paladin secret BG infers another Paladin covers Kings
+	c.Fire("PLAYER_ENTERING_WORLD")
+	-- Secret raid cast yields nothing for other Paladin, so manually casting Might on self infers Kings is covered
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "raid1", "g1", secretVal)
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Mormant Sfintit", "m1", 19834)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "m1", 19834)
+	AssertEq(tracker.inferredOtherKingsDuty, true, "Casting Might in multi-Paladin secret BG infers another Paladin handles Kings")
+	AssertEq(tracker:GetMissingTargetBlessing(), "Blessing of Wisdom", "Warlock target Oathbreaker gets Wisdom instead of Kings after manual Might")
+
+	-- Case C: Explicitly casting Kings clears the inferred Kings duty override
+	c.Fire("UNIT_SPELLCAST_SENT", "player", "Mormant Sfintit", "k1", 20217)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "k1", 20217)
+	AssertEq(tracker.inferredOtherKingsDuty, false, "Manually casting Kings clears inferred Kings duty deferral")
+end)
+
+Test("97. Shared Core player-name helpers: NormalizePlayerName, SplitPlayerName, GetPlayerNameKeys, SamePlayerName, SafeNormalizedUnitName", function()
+	local secretVal = setmetatable({ __secret = true }, {
+		__tostring = function() error("secret") end,
+	})
+	local unitNameVal = "Oathbreaker Reanimator-Realm (*)"
+	local c = CreateEnv({
+		playerLevel = 29,
+		inCombat = false,
+		targetExists = true,
+	})
+	c.env.UnitName = function() return unitNameVal end
+
+	local ns = c.ns
+	AssertEq(ns.NormalizePlayerName("  Oathbreaker Reanimator-Camelot (*)  "), "Oathbreaker Reanimator", "Strips realm & (*) and trims")
+	AssertEq(ns.NormalizePlayerName("Grom-Realm"), "Grom", "Strips realm from single-word name")
+	AssertEq(ns.NormalizePlayerName(""), nil, "Empty string normalizes to nil")
+	AssertEq(ns.NormalizePlayerName("Unknown"), nil, "Unknown normalizes to nil")
+	AssertEq(ns.NormalizePlayerName(nil), nil, "nil normalizes to nil")
+	AssertEq(ns.NormalizePlayerName(secretVal), nil, "Secret value normalizes to nil")
+
+	local full2, first2, last2 = ns.SplitPlayerName("Oathbreaker Reanimator-Realm (*)")
+	AssertEq(full2, "Oathbreaker Reanimator", "Two-word full name")
+	AssertEq(first2, "Oathbreaker", "Two-word first name")
+	AssertEq(last2, "Reanimator", "Two-word last name")
+
+	local full1, first1, last1 = ns.SplitPlayerName("Grom-Realm")
+	AssertEq(full1, "Grom", "Single-word full name")
+	AssertEq(first1, "Grom", "Single-word first name matches full")
+	AssertEq(last1, nil, "Single-word last name is nil")
+
+	local keys2 = ns.GetPlayerNameKeys("Oathbreaker Reanimator-Realm (*)")
+	AssertEq(#keys2, 2, "Two-word player yields 2 keys")
+	AssertEq(keys2[1], "Oathbreaker Reanimator", "Key 1 is full name")
+	AssertEq(keys2[2], "Oathbreaker", "Key 2 is first name")
+
+	local keys1 = ns.GetPlayerNameKeys("Grom")
+	AssertEq(#keys1, 1, "Single-word player yields 1 key")
+	AssertEq(keys1[1], "Grom", "Single key is name")
+	AssertEq(#ns.GetPlayerNameKeys(secretVal), 0, "Secret value yields 0 keys")
+
+	AssertEq(ns.SamePlayerName("Oathbreaker Reanimator-Realm", "Oathbreaker"), true, "Matches full name vs first name")
+	AssertEq(ns.SamePlayerName("Oath", "Oathbreaker Reanimator"), false, "Rejects partial non-word prefix")
+	AssertEq(ns.SamePlayerName(secretVal, "Oathbreaker"), false, "Secret comparison returns false safely")
+
+	AssertEq(ns.SafeNormalizedUnitName("target"), "Oathbreaker Reanimator", "SafeNormalizedUnitName normalizes UnitName")
+	unitNameVal = secretVal
+	AssertEq(ns.SafeNormalizedUnitName("target"), nil, "SafeNormalizedUnitName returns nil on secret UnitName")
+end)
+
+Test("98. Seal melee procs (e.g. Seal of Command 20424) do not reset seal expiry, GCD, or active twist", function()
+	local auras = {}
+	local c = CreateEnv({
+		playerLevel = 29,
+		weaponSpeed = 3.40,
+		playerAuras = auras,
+		knownSpells = {
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+			["Consecration"] = 26573,
+			["Seal of Command"] = 20375,
+			["Seal of Righteousness"] = 20288,
+		},
+		usableSpells = {
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+			["Consecration"] = true,
+			["Seal of Command"] = true,
+			["Seal of Righteousness"] = true,
+		},
+	})
+	-- Map Seal of Command proc spell ID (20424) and an unlisted custom proc ID (1399999)
+	local origGetSpellInfo = c.env.C_Spell.GetSpellInfo
+	c.env.C_Spell.GetSpellInfo = function(idOrName)
+		if idOrName == 20424 or idOrName == 1399999 then
+			return { name = "Seal of Command", spellID = idOrName }
+		end
+		return origGetSpellInfo(idOrName)
+	end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	local pq = c.ns:GetModule("PriorityQueue")
+
+	-- 1. Real Seal of Command cast (20375) starts a 30s seal timer and 1.5s GCD
+	c.SetCombat(true)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s1", 20375)
+	AssertEq(tracker:GetActiveSeal(), "Seal of Command", "Real cast sets activeSeal")
+	AssertEq(tracker.sealCasts, 1, "Real cast increments sealCasts to 1")
+	AssertEq(tracker:GetSealRemaining(), 30, "Real cast sets 30s seal duration")
+
+	-- Advance 15s into combat: GCD is 0, 15s remain on Seal of Command
+	c.Advance(15.0)
+	AssertEq(pq:GetGcdRemaining(), 0, "GCD is 0 after 15s")
+	AssertEq(tracker:GetSealRemaining(), 15, "15s remain on Seal of Command")
+
+	-- Seal of Command melee proc (20424) fires UNIT_SPELLCAST_SUCCEEDED with name "Seal of Command"
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "p1", 20424)
+	AssertEq(tracker.sealCasts, 1, "Proc 20424 must not increment sealCasts")
+	AssertEq(tracker:GetSealRemaining(), 15, "Proc 20424 must not reset sealExpiresAt to +30s")
+	AssertEq(pq:GetGcdRemaining(), 0, "Proc 20424 must not start a fake 1.5s GCD")
+
+	-- 2. Advance past the real 30s expiry (total 30.5s): seal must expire and queue must recommend renewing it
+	c.Advance(15.5)
+	AssertEq(tracker:GetActiveSeal(), nil, "Seal of Command expires at 30s despite earlier proc")
+	AssertEq(pq:Evaluate(), "Seal of Command", "PriorityQueue recommends renewing expired Seal of Command in combat")
+
+	-- 3. Unlisted custom proc ID (1399999) when Seal of Righteousness is active must not clobber activeSeal
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s2", 20288)
+	c.Advance(2.0)
+	AssertEq(tracker:GetActiveSeal(), "Seal of Righteousness", "Seal of Righteousness active")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "p2", 1399999)
+	AssertEq(tracker:GetActiveSeal(), "Seal of Righteousness", "Unlearned Seal of Command proc ID must not clobber Seal of Righteousness")
+	AssertEq(pq:GetGcdRemaining(), 0, "Unlearned Seal proc ID must not trigger GCD")
+
+	-- 4. Out-of-combat RefreshSeal with missing/0 expirationTime preserves existing timer for same seal
+	auras[1] = { name = "Seal of Righteousness", spellId = 20288, expirationTime = 0 }
+	c.SetCombat(false)
+	c.Advance(10.0) -- 18s left on Seal of Righteousness (cast at +30.5, now +42.5 -> 18s remaining)
+	local remBeforeScan = tracker:GetSealRemaining()
+	AssertEq(remBeforeScan, 18, "18s remain before RefreshSeal scan")
+	tracker:RefreshSeal()
+	AssertEq(tracker:GetSealRemaining(), remBeforeScan, "RefreshSeal with 0 expirationTime preserves cast-tracked timer for same seal")
+
+	-- 5. Missing seal during active GCD alongside off-CD Consecration deterministically previews primary seal
+	auras[1] = nil
+	c.ns.db.aoe = true
+	c.SetCombat(true)
+	c.Advance(25.0) -- Seal of Righteousness expired
+	AssertEq(tracker:GetActiveSeal(), nil, "Seal expired before GCD check")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j1", 20271) -- Judgement on 10s CD
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs1", 678) -- Holy Strike starts 1.5s GCD
+	AssertEq(pq:Evaluate(), "Seal of Command", "During active GCD with no seal, PriorityQueue deterministically previews primary seal")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

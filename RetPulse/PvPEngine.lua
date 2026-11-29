@@ -192,28 +192,12 @@ end
 -------------------------------------------------------------------------------
 function PvPEngine:GetTargetKey()
 	if SafeBool(UnitExists, "target") ~= true then return nil end
-	if UnitGUID then
-		local ok, guid = pcall(UnitGUID, "target")
-		if ok and ns.IsReadable(guid) and guid ~= "" then
-			return guid
-		end
-	end
-	if UnitName then
-		local ok, name = pcall(UnitName, "target")
-		if ok and ns.IsReadable(name) and name ~= "" then
-			return name
-		end
-	end
-	return "target"
+	return ns.SafeUnitGUID("target") or ns.SafeUnitName("target") or "target"
 end
 
 function PvPEngine:GetTargetClass()
-	if SafeBool(UnitExists, "target") ~= true or not UnitClass then return nil end
-	local ok, _, token = pcall(UnitClass, "target")
-	if ok and ns.IsReadable(token) and type(token) == "string" then
-		return token
-	end
-	return nil
+	if SafeBool(UnitExists, "target") ~= true then return nil end
+	return ns.SafeUnitClass("target")
 end
 
 function PvPEngine:NoteTargetObservation(tracker)
@@ -445,11 +429,7 @@ function PvPEngine:FindOffTargetCast(tracker, pq, IsUsableFn)
 				kickSpell = ns.SPELLS.REPENTANCE
 			end
 			if kickSpell then
-				local casterName = "Caster"
-				if UnitName then
-					local okN, n = pcall(UnitName, unit)
-					if okN and ns.IsReadable(n) and n ~= "" then casterName = n end
-				end
+				local casterName = ns.SafeUnitName(unit) or "Caster"
 				self.offTargetAlert = { spell = kickSpell, caster = casterName, unit = unit }
 				return self.offTargetAlert
 			end
@@ -475,11 +455,7 @@ function PvPEngine:FindPeelAction(pq, IsUsableFn, InRangeFn)
 	if SafeBool(UnitIsUnit, "targettarget", "player") ~= false then return nil end
 	if SafeBool(UnitIsFriend, "player", "targettarget") ~= true then return nil end
 
-	local ttClass
-	if UnitClass then
-		local okC, _, token = pcall(UnitClass, "targettarget")
-		if okC and ns.IsReadable(token) then ttClass = token end
-	end
+	local ttClass = ns.SafeUnitClass("targettarget")
 	if not ttClass or not CASTER_HEALER_CLASSES[ttClass] then return nil end
 
 	if not self:IsTargetStunnedByUs() and not self:IsTargetRepentancedByUs() and not self:IsStunOnDR()

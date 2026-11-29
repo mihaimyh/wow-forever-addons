@@ -57,41 +57,11 @@ local function ClassColoredName(unit, name)
 	end
 	if display == "" then return display end
 
-	local classFile
-	if type(unit) == "string" and unit ~= "" and UnitClass then
-		local ok, localized, file = pcall(UnitClass, unit)
-		if ok then
-			if type(file) == "string" and not (ns.IsSecret and ns.IsSecret(file)) then
-				classFile = file
-			elseif type(localized) == "string" and not (ns.IsSecret and ns.IsSecret(localized)) then
-				-- Some test/shim environments return the class token as the first value.
-				classFile = localized
-			end
-		end
-	end
+	local classFile = (type(unit) == "string" and unit ~= "") and ns.SafeUnitClass(unit) or nil
 	if not classFile then return display end
 
-	local r, g, b
-	if C_ClassColor and C_ClassColor.GetClassColor then
-		local okC, color = pcall(C_ClassColor.GetClassColor, classFile)
-		if okC and type(color) == "table" then
-			if type(color.GetRGB) == "function" then
-				local okRGB, cr, cg, cb = pcall(color.GetRGB, color)
-				if okRGB then r, g, b = cr, cg, cb end
-			end
-			if r == nil then
-				r, g, b = color.r, color.g, color.b
-			end
-		end
-	end
-	if (r == nil or g == nil or b == nil) and RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile] then
-		local color = RAID_CLASS_COLORS[classFile]
-		r, g, b = color.r, color.g, color.b
-	end
-	if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then
-		return display
-	end
-	if ns.IsSecret and (ns.IsSecret(r) or ns.IsSecret(g) or ns.IsSecret(b)) then
+	local ok, r, g, b = ns.GetClassColorRGB(classFile, false)
+	if not ok then
 		return display
 	end
 

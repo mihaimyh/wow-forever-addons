@@ -150,9 +150,9 @@ function PriorityQueue:NoteCast(spellID)
 
 	local now = GetTime()
 
-	-- Only on-GCD rotation spells and seals spend the global; trinkets, racials
-	-- and cooldowns such as Avenging Wrath are off the global cooldown.
-	if GCD_SPELLS[name] or name:find("^Seal of ") then
+	-- Only on-GCD rotation spells and real seal buff casts spend the global;
+	-- trinkets, racials, Avenging Wrath and seal melee procs are off-GCD.
+	if GCD_SPELLS[name] or ns.IsSealBuffCast(spellID, name) then
 		self.gcdStart = now
 		self.gcdUntil = now + GCD
 	end
@@ -765,6 +765,7 @@ function PriorityQueue:Evaluate()
 			name = name,
 			requiresRange = requiresRange,
 			remaining = remaining,
+			order = #upcoming + 1,
 		}
 	end
 
@@ -803,6 +804,9 @@ function PriorityQueue:Evaluate()
 	end
 
 	table.sort(upcoming, function(a, b)
+		if a.remaining == b.remaining then
+			return a.order < b.order
+		end
 		return a.remaining < b.remaining
 	end)
 

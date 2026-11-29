@@ -28,6 +28,7 @@ ns.SPELLS = {
 	AURA_RETRIBUTION = "Retribution Aura",
 	AURA_SANCTITY    = "Sanctity Aura",
 	AURA_DEVOTION    = "Devotion Aura",
+	AURA_CONCENTRATION = "Concentration Aura",
 	UNSEALED_WRATH  = "Unsealed Wrath",
 	PURIFY          = "Purify",
 	CLEANSE         = "Cleanse",
@@ -105,6 +106,7 @@ local DEFAULTS = {
 	effects = true,             -- holy aura, sparks and burst around the icon
 	portraitRings = true,       -- class-colored rings around player & player-target portraits
 	portraitRingGlow = true,    -- subtle class-colored glow around portrait rings
+	tooltipClassBorder = true,  -- class-colored mouseover tooltip border on players
 	position = { point = "BOTTOM", relativePoint = "BOTTOM", x = 0, y = 220 },
 	manual = {
 		sealA = "Seal of Command",
@@ -231,6 +233,142 @@ function ns.SafeBool(fn, ...)
 	return val and true or false
 end
 
+function ns.SafeUnitGUID(unit)
+	if not unit or not UnitGUID then return nil end
+	local ok, guid = pcall(UnitGUID, unit)
+	if ok and ns.IsReadable(guid) and type(guid) == "string" and guid ~= "" then
+		return guid
+	end
+	return nil
+end
+
+function ns.SafeUnitName(unit)
+	if not unit or not UnitName then return nil end
+	local ok, name = pcall(UnitName, unit)
+	if ok and ns.IsReadable(name) and type(name) == "string" and name ~= "" then
+		return name
+	end
+	return nil
+end
+
+function ns.NormalizePlayerName(name)
+	if type(name) ~= "string" or ns.IsSecret(name) then return nil end
+	local stripped = name:gsub("%s*%(%*%)$", ""):gsub("%s*%-.+$", "")
+	if strtrim then
+		stripped = strtrim(stripped)
+	else
+		stripped = stripped:gsub("^%s+", ""):gsub("%s+$", "")
+	end
+	if stripped == "" or stripped == "Unknown" or (UNKNOWNOBJECT and stripped == UNKNOWNOBJECT) then
+		return nil
+	end
+	return stripped
+end
+
+function ns.SplitPlayerName(name)
+	local full = ns.NormalizePlayerName(name)
+	if not full then return nil, nil, nil end
+	local first, last = full:match("^(%S+)%s+(.+)$")
+	if first then
+		return full, first, last
+	end
+	return full, full, nil
+end
+
+function ns.GetPlayerNameKeys(name)
+	local full, first = ns.SplitPlayerName(name)
+	if not full then return {} end
+	if first and first ~= full then
+		return { full, first }
+	end
+	return { full }
+end
+
+function ns.SamePlayerName(a, b)
+	local na = ns.NormalizePlayerName(a)
+	local nb = ns.NormalizePlayerName(b)
+	if not na or not nb then return false end
+	if na == nb then return true end
+	return na:sub(1, #nb + 1) == (nb .. " ") or nb:sub(1, #na + 1) == (na .. " ")
+end
+
+function ns.SafeNormalizedUnitName(unit)
+	return ns.NormalizePlayerName(ns.SafeUnitName(unit))
+end
+
+function ns.SafeUnitClass(unit)
+	if not unit or not UnitClass then return nil end
+	local ok, localized, file = pcall(UnitClass, unit)
+	if not ok then return nil end
+	if type(file) == "string" and not ns.IsSecret(file) and file ~= "" then
+		return file
+	end
+	if file == nil and type(localized) == "string" and not ns.IsSecret(localized) and localized ~= "" then
+		return localized
+	end
+	return nil
+end
+
+function ns.GetClassColorRGB(classToken, allowSecret)
+	local isSecretToken = ns.IsSecret(classToken)
+	if not isSecretToken and (type(classToken) ~= "string" or classToken == "") then
+		return false
+	end
+
+	local function ValidChannel(v)
+		if allowSecret and ns.IsSecret(v) then return true end
+		return ns.IsReadable(v) and type(v) == "number"
+	end
+
+	local r, g, b
+	if C_ClassColor and type(C_ClassColor.GetClassColor) == "function" then
+		local okColor, color = pcall(C_ClassColor.GetClassColor, classToken)
+		if okColor and type(color) == "table" then
+			if type(color.GetRGB) == "function" then
+				local okRGB, cr, cg, cb = pcall(color.GetRGB, color)
+				if okRGB then r, g, b = cr, cg, cb end
+			end
+			if not ValidChannel(r) or not ValidChannel(g) or not ValidChannel(b) then
+				r, g, b = color.r, color.g, color.b
+			end
+		end
+	end
+
+	if not isSecretToken and (not ValidChannel(r) or not ValidChannel(g) or not ValidChannel(b))
+		and type(RAID_CLASS_COLORS) == "table" then
+		local color = RAID_CLASS_COLORS[classToken]
+		if type(color) == "table" then
+			if type(color.GetRGB) == "function" then
+				local okRGB, cr, cg, cb = pcall(color.GetRGB, color)
+				if okRGB then r, g, b = cr, cg, cb end
+			end
+			if not ValidChannel(r) or not ValidChannel(g) or not ValidChannel(b) then
+				r, g, b = color.r, color.g, color.b
+			end
+		end
+	end
+
+	if not ValidChannel(r) or not ValidChannel(g) or not ValidChannel(b) then
+		return false
+	end
+	return true, r, g, b
+end
+
+function ns.ForEachGroupUnit(fn)
+	if type(fn) ~= "function" or ns.SafeBool(IsInGroup) ~= true then return nil end
+	local inRaid = ns.SafeBool(IsInRaid) == true
+	local total = GetNumGroupMembers and GetNumGroupMembers() or 0
+	local prefix = inRaid and "raid" or "party"
+	local maxUnits = inRaid and math.min(total, 40) or math.min(total, 4)
+	for idx = 1, maxUnits do
+		local a, b, c, d = fn(prefix .. idx, idx)
+		if a ~= nil then
+			return a, b, c, d
+		end
+	end
+	return nil
+end
+
 -- Shared, secret-safe spell helpers (one implementation for every module).
 function ns.GetSpellNameByID(spellID)
 	if type(spellID) ~= "number" or ns.IsSecret(spellID) then return nil end
@@ -253,6 +391,36 @@ function ns.IsSpellKnownByName(name)
 	local okK, known = pcall(C_SpellBook.IsSpellKnown, id)
 	if not okK or ns.IsSecret(known) then return false end
 	return known and true or false
+end
+
+-- Triggered melee proc spell IDs that share the Seal buff's name and fire
+-- UNIT_SPELLCAST_SUCCEEDED on swing procs (e.g. Seal of Command 20424).
+local SEAL_PROC_SPELL_IDS = {
+	[20424] = true, [20944] = true, [20945] = true, [20946] = true, [20947] = true, [27172] = true, -- Seal of Command
+	[25742] = true, -- Seal of Righteousness
+	[20170] = true, -- Seal of Justice
+	[20167] = true, [20333] = true, [20334] = true, [20340] = true, [27161] = true, -- Seal of Light
+	[20168] = true, [20350] = true, [20351] = true, [27167] = true, -- Seal of Wisdom
+}
+
+-- True only for actual player Seal buff casts, never triggered melee proc casts.
+function ns.IsSealBuffCast(spellID, name)
+	if type(name) ~= "string" or name:find("^Seal of ") == nil then return false end
+	if type(spellID) == "number" and not ns.IsSecret(spellID) then
+		if SEAL_PROC_SPELL_IDS[spellID] then return false end
+		if C_SpellBook and C_SpellBook.IsSpellKnown and ns.IsSpellKnownByName(name) then
+			local okK, known = pcall(C_SpellBook.IsSpellKnown, spellID)
+			local isKnown = okK and ns.IsReadable(known) and known == true
+			if not isKnown and C_SpellBook.IsSpellKnownOrInSpellBook then
+				local okB, inBook = pcall(C_SpellBook.IsSpellKnownOrInSpellBook, spellID)
+				isKnown = okB and ns.IsReadable(inBook) and inBook == true
+			end
+			if okK and ns.IsReadable(known) and not isKnown then
+				return false
+			end
+		end
+	end
+	return true
 end
 
 -- Debug-friendly tostring that never throws on secret values.
@@ -585,9 +753,12 @@ function ns:HandleSlash(msg)
 	elseif cmd == "debug" then
 		ns:RunDebug()
 		return
+	elseif cmd == "buffdebug" then
+		ns:RunBuffDebug()
+		return
 	end
 
-	ns:Print("commands: config | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | rings | sound | scale | reset | debug")
+	ns:Print("commands: config | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | rings | sound | scale | reset | debug | buffdebug")
 end
 
 SLASH_RETPULSE1 = "/retpulse"
@@ -859,4 +1030,119 @@ function ns:RunDebug()
 	debugBuffer = nil
 
 	ns:Print("|cff33ff99saved to RetPulseDB.debugLog|r. Type |cffffffff/reload|r to flush it to disk, then tell the agent it is ready.")
+end
+
+function ns:RunBuffDebug()
+	debugBuffer = {}
+	ns:Print("=== RetPulse buffdebug ===")
+
+	local ok, err = pcall(function()
+		local tracker = ns:GetModule("CombatTracker")
+		local shouldSecret = C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret()
+		ns:Print("state:",
+			"ShouldAurasBeSecret=" .. ns.Safe(shouldSecret, "nil"),
+			"trackerSecret=" .. ns.Safe(tracker and tracker.aurasSecret, "nil"),
+			"bg=" .. ns.Safe(tracker and tracker:IsInBattleground(), "nil"),
+			"otherPala=" .. ns.Safe(tracker and tracker:HasOtherPaladinInGroup(), "nil"),
+			"inferredKings=" .. ns.Safe(tracker and tracker.inferredOtherKingsDuty, "nil"))
+
+		for _, bName in ipairs({ ns.SPELLS.BLESSING_KINGS, ns.SPELLS.BLESSING_MIGHT, ns.SPELLS.BLESSING_WISDOM }) do
+			local sSecret = C_Secrets and C_Secrets.ShouldSpellAuraBeSecret and (function()
+				local okS, v = pcall(C_Secrets.ShouldSpellAuraBeSecret, bName)
+				return okS and ns.Safe(v, "nil") or "err"
+			end)() or "missing"
+			local sLevel = C_Secrets and C_Secrets.GetSpellAuraSecrecy and (function()
+				local okL, v = pcall(C_Secrets.GetSpellAuraSecrecy, bName)
+				return okL and ns.Safe(v, "nil") or "err"
+			end)() or "missing"
+			ns:Print("spell:", bName, "shouldSecret=" .. tostring(sSecret), "secrecy=" .. tostring(sLevel))
+		end
+
+		if tracker and tracker.otherPaladinGroupBlessings then
+			local parts = {}
+			local now = GetTime()
+			for k, exp in pairs(tracker.otherPaladinGroupBlessings) do
+				parts[#parts + 1] = tostring(k) .. "=" .. string.format("%.0fs", (exp or 0) - now)
+			end
+			ns:Print("groupDuty:", #parts > 0 and table.concat(parts, ", ") or "none")
+		end
+
+		if ns.SafeBool(UnitExists, "target") == true then
+			local rawName = ns.SafeUnitName("target")
+			local fullName = GetUnitName and (function()
+				local okU, u = pcall(GetUnitName, "target", true)
+				return okU and ns.Safe(u, "nil") or "err"
+			end)() or "missing"
+			local cls = ns.SafeUnitClass("target")
+			ns:Print("target:", "name=" .. tostring(rawName or "SECRET/nil"), "full=" .. tostring(fullName), "class=" .. tostring(cls or "SECRET/nil"))
+
+			if C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName then
+				local okK, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "target", ns.SPELLS.BLESSING_KINGS, "HELPFUL")
+				if not okK then
+					ns:Print("targetKingsByName:", "error:", tostring(aura))
+				elseif aura == nil then
+					ns:Print("targetKingsByName:", "nil")
+				elseif ns.IsSecret(aura) then
+					ns:Print("targetKingsByName:", "SECRET")
+				else
+					local fp = pcall(function() return aura.isFromPlayerOrPlayerPet end) and aura.isFromPlayerOrPlayerPet or nil
+					local su = pcall(function() return aura.sourceUnit end) and aura.sourceUnit or nil
+					ns:Print("targetKingsByName:", "hit",
+						"fromPlayer=" .. ns.Safe(fp, "nil"),
+						"sourceUnit=" .. ns.Safe(su, "nil"))
+				end
+			end
+
+			if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+				local readableCount, secretCount, stoppedErr = 0, 0, nil
+				for i = 1, 40 do
+					local okI, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "target", i, "HELPFUL")
+					if not okI then
+						stoppedErr = tostring(aura)
+						break
+					end
+					if not aura then break end
+					if ns.IsSecret(aura) or ns.IsSecret(aura.name) then
+						secretCount = secretCount + 1
+					else
+						readableCount = readableCount + 1
+					end
+				end
+				ns:Print("targetIndexScan:", "readable=" .. readableCount, "secret=" .. secretCount, "err=" .. tostring(stoppedErr or "none"))
+			end
+
+			if tracker and rawName then
+				local fullNorm, firstNorm = ns.SplitPlayerName(rawName)
+				local distinctFirst = (firstNorm and firstNorm ~= fullNorm) and firstNorm or nil
+				local guid = ns.SafeUnitGUID("target")
+				local cbFull = fullNorm and tracker.castBuffedByName and tracker.castBuffedByName[fullNorm]
+				local cbFirst = distinctFirst and tracker.castBuffedByName and tracker.castBuffedByName[distinctFirst]
+				local obFull = fullNorm and tracker.otherBlessingsByUnit and tracker.otherBlessingsByUnit[fullNorm]
+				local obFirst = distinctFirst and tracker.otherBlessingsByUnit and tracker.otherBlessingsByUnit[distinctFirst]
+				local obGuid = guid and tracker.otherBlessingsByUnit and tracker.otherBlessingsByUnit[guid]
+				ns:Print("targetTrack:",
+					"castFull=" .. tostring(cbFull ~= nil),
+					"castFirst=" .. tostring(cbFirst ~= nil),
+					"otherFull=" .. tostring(obFull ~= nil),
+					"otherFirst=" .. tostring(obFirst ~= nil),
+					"otherGuid=" .. tostring(obGuid ~= nil))
+			end
+		else
+			ns:Print("target:", "none")
+		end
+	end)
+
+	if not ok then
+		ns:Print("ERROR:", tostring(err))
+	end
+	ns:Print("=== end ===")
+
+	local db = ns.db
+	if db then
+		db.debugLog = debugBuffer
+		db.debugAt = date("%Y-%m-%d %H:%M:%S")
+	end
+	debugBuffer = nil
+
+	ns:Print("|cff33ff99saved to RetPulseDB.debugLog|r. Type |cffffffff/reload|r to flush it to disk.")
 end

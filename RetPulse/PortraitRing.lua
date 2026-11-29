@@ -24,10 +24,6 @@ local function SafeIsShown(obj)
 	return shown == true
 end
 
-local function HasColorChannel(v)
-	return ns.IsSecret(v) or type(v) == "number"
-end
-
 local function ReadPortraitSize(portrait, fallback)
 	if portrait and type(portrait.GetSize) == "function" then
 		local ok, w, h = pcall(portrait.GetSize, portrait)
@@ -70,42 +66,7 @@ function PortraitRing:GetUnitClassColor(unit)
 		end
 	end
 
-	local isSecretToken = ns.IsSecret(classToken)
-	if not isSecretToken and (type(classToken) ~= "string" or classToken == "") then
-		return false
-	end
-
-	local r, g, b
-	if C_ClassColor and type(C_ClassColor.GetClassColor) == "function" then
-		local okColor, color = pcall(C_ClassColor.GetClassColor, classToken)
-		if okColor and type(color) == "table" then
-			if type(color.GetRGB) == "function" then
-				local okRGB, cr, cg, cb = pcall(color.GetRGB, color)
-				if okRGB then r, g, b = cr, cg, cb end
-			end
-			if not HasColorChannel(r) or not HasColorChannel(g) or not HasColorChannel(b) then
-				r, g, b = color.r, color.g, color.b
-			end
-		end
-	end
-
-	if not isSecretToken and (not HasColorChannel(r) or not HasColorChannel(g) or not HasColorChannel(b)) and type(RAID_CLASS_COLORS) == "table" then
-		local color = RAID_CLASS_COLORS[classToken]
-		if type(color) == "table" then
-			if type(color.GetRGB) == "function" then
-				local okRGB, cr, cg, cb = pcall(color.GetRGB, color)
-				if okRGB then r, g, b = cr, cg, cb end
-			end
-			if not HasColorChannel(r) or not HasColorChannel(g) or not HasColorChannel(b) then
-				r, g, b = color.r, color.g, color.b
-			end
-		end
-	end
-
-	if not HasColorChannel(r) or not HasColorChannel(g) or not HasColorChannel(b) then
-		return false
-	end
-	return true, r, g, b
+	return ns.GetClassColorRGB(classToken, true)
 end
 
 function PortraitRing:CreateSlot(unit, unitFrame, container, portrait, defaultSize)
@@ -288,8 +249,86 @@ function PortraitRing:UpdateSlot(slot)
 	slot.frame:Show()
 end
 
+local function ResolveTooltipUnit(tooltip)
+	if not tooltip or tooltip ~= GameTooltip or not IsUsableObject(tooltip) then
+		return nil
+	end
+	if type(tooltip.GetUnit) == "function" then
+		local okU, _, unitToken = pcall(tooltip.GetUnit, tooltip)
+		if okU and type(unitToken) == "string" and not ns.IsSecret(unitToken) and unitToken ~= "" then
+			return unitToken
+		end
+	end
+	if UnitExists then
+		local okE, exists = pcall(UnitExists, "mouseover")
+		if okE and ns.IsReadable(exists) and exists then
+			return "mouseover"
+		end
+	end
+	return nil
+end
+
+function PortraitRing:ResetTooltipBorder(tooltip)
+	if not self.tooltipTinted then return end
+	self.tooltipTinted = false
+	if tooltip and IsUsableObject(tooltip) and tooltip.NineSlice and type(tooltip.NineSlice.SetBorderColor) == "function" then
+		pcall(tooltip.NineSlice.SetBorderColor, tooltip.NineSlice, 1, 1, 1, 1)
+	end
+end
+
+function PortraitRing:ApplyTooltipBorder(tooltip)
+	if not tooltip or tooltip ~= GameTooltip or not IsUsableObject(tooltip) then return end
+	if not tooltip.NineSlice or type(tooltip.NineSlice.SetBorderColor) ~= "function" then return end
+
+	local db = ns.db
+	if not ns.IsPaladin or not db or not db.enabled or db.tooltipClassBorder == false then
+		self:ResetTooltipBorder(tooltip)
+		return
+	end
+
+	local unit = ResolveTooltipUnit(tooltip)
+	local hasColor, r, g, b = self:GetUnitClassColor(unit)
+	if not hasColor then
+		self:ResetTooltipBorder(tooltip)
+		return
+	end
+
+	pcall(tooltip.NineSlice.SetBorderColor, tooltip.NineSlice, r, g, b, 1)
+	self.tooltipTinted = true
+end
+
+function PortraitRing:InitTooltipBorder()
+	if self.tooltipHooked then return end
+	self.tooltipHooked = true
+
+	if TooltipDataProcessor and type(TooltipDataProcessor.AddTooltipPostCall) == "function"
+		and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Unit then
+		pcall(TooltipDataProcessor.AddTooltipPostCall, Enum.TooltipDataType.Unit, function(tooltip)
+			self:ApplyTooltipBorder(tooltip)
+		end)
+	elseif GameTooltip and type(GameTooltip.HookScript) == "function" then
+		pcall(GameTooltip.HookScript, GameTooltip, "OnTooltipSetUnit", function(tooltip)
+			self:ApplyTooltipBorder(tooltip)
+		end)
+	end
+
+	if GameTooltip and type(GameTooltip.HookScript) == "function" then
+		pcall(GameTooltip.HookScript, GameTooltip, "OnTooltipCleared", function(tooltip)
+			self:ResetTooltipBorder(tooltip)
+		end)
+		pcall(GameTooltip.HookScript, GameTooltip, "OnHide", function(tooltip)
+			self:ResetTooltipBorder(tooltip)
+		end)
+	end
+end
+
 function PortraitRing:Refresh(unitFilter)
 	if not ns.IsPaladin then return end
+
+	if not ns.db or not ns.db.enabled or ns.db.tooltipClassBorder == false then
+		self:ResetTooltipBorder(GameTooltip)
+	end
+
 	if not self.slots then return end
 
 	for unit, slot in pairs(self.slots) do
@@ -332,6 +371,7 @@ function PortraitRing:OnLogin()
 	if not okMsq then ns:RecordError("PortraitRing:InitMasque", errMsq) end
 
 	self:RegisterHooks()
+	self:InitTooltipBorder()
 
 	ns:On("PLAYER_ENTERING_WORLD", function()
 		self:Refresh()
