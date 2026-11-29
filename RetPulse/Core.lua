@@ -103,6 +103,8 @@ local DEFAULTS = {
 	logEnabled = false,          -- opt-in combat log (/rp log)
 	forceUnsealedWrath = false,  -- manual override when the passive stays invisible
 	effects = true,             -- holy aura, sparks and burst around the icon
+	portraitRings = true,       -- class-colored rings around player & player-target portraits
+	portraitRingGlow = true,    -- subtle class-colored glow around portrait rings
 	position = { point = "BOTTOM", relativePoint = "BOTTOM", x = 0, y = 220 },
 	manual = {
 		sealA = "Seal of Command",
@@ -317,6 +319,10 @@ function ns:NotifySetting(variable, value)
 	local ui = ns:GetModule("UI")
 	if ui and ui.Refresh then
 		ui:Refresh()
+	end
+	local pr = ns:GetModule("PortraitRing")
+	if pr and pr.Refresh then
+		pr:Refresh()
 	end
 end
 
@@ -534,6 +540,11 @@ function ns:HandleSlash(msg)
 		ns:NotifySetting("effects", ns.db.effects)
 		ns:Print("holy effects:", ns.db.effects and "on" or "off")
 		return
+	elseif cmd == "rings" or cmd == "portrait" then
+		ns.db.portraitRings = not (ns.db.portraitRings ~= false)
+		ns:NotifySetting("portraitRings", ns.db.portraitRings)
+		ns:Print("portrait rings:", ns.db.portraitRings and "on" or "off")
+		return
 	elseif cmd == "brackets" then
 		rest = (rest or ""):lower()
 		if rest == "video" or rest == "icy" then
@@ -576,7 +587,7 @@ function ns:HandleSlash(msg)
 		return
 	end
 
-	ns:Print("commands: config | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | sound | scale | reset | debug")
+	ns:Print("commands: config | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | rings | sound | scale | reset | debug")
 end
 
 SLASH_RETPULSE1 = "/retpulse"

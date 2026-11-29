@@ -116,6 +116,7 @@ local function CreateEnv(opts)
 		end
 		function r:SetAllPoints() end
 		function r:SetSize(w, h) self._w, self._h = w, h end
+		function r:GetSize() return self._w or 0, self._h or 0 end
 		function r:SetWidth(w) self._w = w end
 		function r:SetHeight(h) self._h = h end
 		function r:GetWidth() return self._w or 0 end
@@ -125,7 +126,7 @@ local function CreateEnv(opts)
 		function r:SetTexCoord() end
 		function r:SetRotation() end
 		function r:SetBlendMode() end
-		function r:SetVertexColor() end
+		function r:SetVertexColor(vr, vg, vb, va) self._vc = { vr, vg, vb, va } end
 		function r:SetDesaturated() end
 		function r:SetAlpha(a) self._alpha = a end
 		function r:GetAlpha() return self._alpha end
@@ -232,7 +233,25 @@ local function CreateEnv(opts)
 		return f
 	end
 	function env.PlaySound() end
-	function env.UnitClass() return "Paladin", playerClass, 2 end
+	local targetClass = opts.targetClass
+	local targetIsPlayer = opts.targetIsPlayer == true
+	function env.UnitClass(u)
+		if u == "target" and targetClass ~= nil then
+			return targetClass, targetClass, 1
+		end
+		return "Paladin", playerClass, 2
+	end
+	function env.UnitClassBase(u)
+		if u == "target" and targetClass ~= nil then
+			return targetClass, 1
+		end
+		return playerClass, 2
+	end
+	function env.UnitIsPlayer(u)
+		if u == "player" then return true end
+		if u == "target" then return targetIsPlayer end
+		return false
+	end
 	-- Classic/Mainline class colors used by HUD BUFF:/DISPEL: name tinting.
 	env.RAID_CLASS_COLORS = {
 		WARRIOR = { r = 0.78, g = 0.61, b = 0.43 },
@@ -249,6 +268,52 @@ local function CreateEnv(opts)
 		DEMONHUNTER = { r = 0.64, g = 0.19, b = 0.79 },
 		EVOKER = { r = 0.20, g = 0.58, b = 0.50 },
 	}
+	env.C_ClassColor = {
+		GetClassColor = function(tok)
+			if IsSecretValue(tok) then
+				local c = env.RAID_CLASS_COLORS[tok.val]
+				if not c then return nil end
+				local sr, sg, sb = MakeSecret(c.r), MakeSecret(c.g), MakeSecret(c.b)
+				return {
+					r = sr, g = sg, b = sb,
+					GetRGB = function(self) return self.r, self.g, self.b end,
+				}
+			end
+			local c = env.RAID_CLASS_COLORS[tok]
+			if not c then return nil end
+			return {
+				r = c.r, g = c.g, b = c.b,
+				GetRGB = function(self) return self.r, self.g, self.b end,
+			}
+		end,
+	}
+	if opts.withUnitFrames then
+		local pf = MakeFrame("Button")
+		pf._level = 10
+		local pfc = MakeFrame("Frame")
+		pfc._level = 11
+		local pp = pfc:CreateTexture()
+		pp:SetSize(60, 60)
+		pfc.PlayerPortrait = pp
+		pf.PlayerFrameContainer = pfc
+		env.PlayerFrame = pf
+
+		local tf = MakeFrame("Button")
+		tf._level = 500
+		local tfc = MakeFrame("Frame")
+		tfc._level = 501
+		local tp = tfc:CreateTexture()
+		tp:SetSize(58, 58)
+		tfc.Portrait = tp
+		tf.TargetFrameContainer = tfc
+		env.TargetFrame = tf
+	end
+	if opts.masqueProvider then
+		env.LibStub = function(name, silent)
+			if name == "Masque" then return opts.masqueProvider end
+			return nil
+		end
+	end
 	function env.UnitLevel() return opts.playerLevel or 20 end
 	function env.UnitName() return targetExists and "Test Mob" or nil end
 	function env.UnitIsDeadOrGhost() return false end
@@ -450,6 +515,7 @@ local function CreateEnv(opts)
 		"UITheme.lua",
 		"FX.lua",
 		"UI.lua",
+		"PortraitRing.lua",
 		"Config.lua",
 	}
 
@@ -493,6 +559,11 @@ local function CreateEnv(opts)
 		SetWeaponSpeedSecret = function(v) weaponSpeedSecret = v end,
 		SetSwingInRange = function(v) swingInRange = v end,
 		SetTargetType = function(t) targetType = t end,
+		SetTargetExists = function(v) targetExists = v end,
+		SetTargetClass = function(cls, isPlayer)
+			targetClass = cls
+			targetIsPlayer = isPlayer == true
+		end,
 		SetWeaponItemID = function(id) weaponItemID = id end,
 		SetNameplates = function(list) nameplates = list end,
 		SetTargetClassification = function(cls) targetClassification = cls end,
@@ -4025,6 +4096,195 @@ Test("85. Manual Forever-surname Blessing casts, stale click rejection, and non-
 	ui:Refresh()
 	Assert(ui.label:GetText() ~= "Friendly target", "Targeting self must not show Friendly target")
 	Assert(ui.status:GetText():find("^Active") ~= nil, "Targeting self must keep passive seal Active status, got: " .. tostring(ui.status:GetText()))
+end)
+
+Test("86. PortraitRing: Paladin-only class-colored circular ring on player & player target, NPC/secret safe", function()
+	local c = CreateEnv({
+		withUnitFrames = true,
+		targetExists = false,
+	})
+	local pr = c.ns:GetModule("PortraitRing")
+	Assert(pr.slots and pr.slots.player, "Player portrait ring slot must be created")
+	Assert(pr.slots.target, "Target portrait ring slot must be created")
+
+	local pSlot = pr.slots.player
+	local tSlot = pr.slots.target
+	AssertEq(pSlot.frame:IsShown(), true, "Player portrait ring must be shown for Paladin")
+	AssertEq(pSlot.ring:IsShown(), true, "Native circular ring must be shown by default")
+	AssertEq(pSlot.glow:IsShown(), true, "Portrait glow must be shown by default")
+	AssertEq(pSlot.ring._vc[1], 0.96, "Player ring red channel must match Paladin class color")
+	AssertEq(pSlot.ring._vc[2], 0.55, "Player ring green channel must match Paladin class color")
+	AssertEq(pSlot.ring._vc[3], 0.73, "Player ring blue channel must match Paladin class color")
+	AssertEq(tSlot.frame:IsShown(), false, "Target ring must be hidden when there is no target")
+
+	-- NPC target: ring must stay hidden
+	c.SetTargetExists(true)
+	c.SetTargetClass("WARRIOR", false)
+	c.Fire("PLAYER_TARGET_CHANGED")
+	AssertEq(tSlot.frame:IsShown(), false, "Target ring must stay hidden on NPC targets")
+
+	-- Player target (Mage): ring must show in Mage class color
+	c.SetTargetClass("MAGE", true)
+	c.Fire("PLAYER_TARGET_CHANGED")
+	AssertEq(tSlot.frame:IsShown(), true, "Target ring must appear for player target")
+	AssertEq(tSlot.ring:IsShown(), true, "Target native circular ring must be visible")
+	AssertEq(tSlot.ring._vc[1], 0.25, "Target ring red channel must match Mage class color")
+	AssertEq(tSlot.ring._vc[2], 0.78, "Target ring green channel must match Mage class color")
+	AssertEq(tSlot.ring._vc[3], 0.92, "Target ring blue channel must match Mage class color")
+
+	-- Switch to Druid target
+	c.SetTargetClass("DRUID", true)
+	c.Fire("PLAYER_TARGET_CHANGED")
+	AssertEq(tSlot.ring._vc[1], 1.00, "Target ring must update to Druid color on target change")
+	AssertEq(tSlot.ring._vc[2], 0.49, "Target ring green channel must update to Druid")
+
+	-- Enemy player whose UnitClass / UnitClassBase returns a secret class token
+	local secretWarrior = setmetatable({ __secret = true, val = "WARRIOR" }, {
+		__tostring = function() error("secret") end,
+	})
+	c.SetTargetClass(secretWarrior, true)
+	-- Also verify TargetFrame being momentarily hidden during PLAYER_TARGET_CHANGED does not block ring prep
+	c.env.TargetFrame:Hide()
+	c.Fire("PLAYER_TARGET_CHANGED")
+	AssertEq(tSlot.frame:IsShown(), true, "Enemy player with secret class token must still show target ring")
+	AssertEq(tSlot.ring:IsShown(), true, "Enemy player native circular ring must be visible")
+	AssertEq(tSlot.ring._vc[1].val, 0.78, "Secret red channel must pass straight through to SetVertexColor")
+	AssertEq(tSlot.ring._vc[2].val, 0.61, "Secret green channel must pass straight through to SetVertexColor")
+	AssertEq(tSlot.ring._vc[3].val, 0.43, "Secret blue channel must pass straight through to SetVertexColor")
+	c.env.TargetFrame:Show()
+
+	-- Secret UnitIsPlayer in combat must not throw and safely hides target ring
+	local secretTag = setmetatable({ __secret = true }, {
+		__tostring = function() error("secret") end,
+	})
+	local origUnitIsPlayer = c.env.UnitIsPlayer
+	c.env.UnitIsPlayer = function(u)
+		if u == "target" then return secretTag end
+		return origUnitIsPlayer(u)
+	end
+	c.Fire("PLAYER_TARGET_CHANGED")
+	AssertEq(tSlot.frame:IsShown(), false, "Target ring must hide safely when UnitIsPlayer returns secret")
+	c.env.UnitIsPlayer = origUnitIsPlayer
+
+	-- Clear target
+	c.SetTargetExists(false)
+	c.Fire("PLAYER_TARGET_CHANGED")
+	AssertEq(tSlot.frame:IsShown(), false, "Target ring must hide when target is cleared")
+
+	-- Non-Paladin must not initialize PortraitRing
+	local w = CreateEnv({ playerClass = "WARRIOR", withUnitFrames = true })
+	local wpr = w.ns:GetModule("PortraitRing")
+	AssertEq(wpr.slots, nil, "Non-Paladin must not initialize PortraitRing slots")
+end)
+
+Test("87. PortraitRing: Settings toggles and /rp rings slash command", function()
+	local c = CreateEnv({
+		withUnitFrames = true,
+		targetExists = true,
+		targetClass = "SHAMAN",
+		targetIsPlayer = true,
+	})
+	local pr = c.ns:GetModule("PortraitRing")
+	local pSlot = pr.slots.player
+	local tSlot = pr.slots.target
+
+	AssertEq(pSlot.frame:IsShown(), true, "Player ring initially visible")
+	AssertEq(tSlot.frame:IsShown(), true, "Player-target ring initially visible")
+	AssertEq(pSlot.glow:IsShown(), true, "Glow initially visible")
+
+	-- Toggle glow off
+	c.ns.db.portraitRingGlow = false
+	pr:Refresh()
+	AssertEq(pSlot.frame:IsShown(), true, "Ring remains visible with glow disabled")
+	AssertEq(pSlot.glow:IsShown(), false, "Glow hides when portraitRingGlow=false")
+	AssertEq(tSlot.glow:IsShown(), false, "Target glow hides when portraitRingGlow=false")
+
+	-- Toggle /rp rings off and back on
+	c.ns:HandleSlash("rings")
+	AssertEq(c.ns.db.portraitRings, false, "/rp rings must toggle portraitRings to false")
+	AssertEq(pSlot.frame:IsShown(), false, "Player ring must hide when portraitRings=false")
+	AssertEq(tSlot.frame:IsShown(), false, "Target ring must hide when portraitRings=false")
+
+	c.ns:HandleSlash("rings")
+	AssertEq(c.ns.db.portraitRings, true, "/rp rings must toggle portraitRings back to true")
+	AssertEq(pSlot.frame:IsShown(), true, "Player ring must reappear")
+	AssertEq(tSlot.frame:IsShown(), true, "Target ring must reappear")
+
+	-- Master enabled=false hides rings
+	c.ns.db.enabled = false
+	c.ns:NotifySetting("enabled", false)
+	AssertEq(pSlot.frame:IsShown(), false, "Player ring must hide when addon enabled=false")
+	AssertEq(tSlot.frame:IsShown(), false, "Target ring must hide when addon enabled=false")
+end)
+
+Test("88. PortraitRing: Shape-aware Masque integration (Square fallback vs Circle skin & callback)", function()
+	local currentSkin = { Shape = "Square", SkinID = "Modern Enhanced" }
+	local registeredButtons = {}
+	local groupCb
+	local fakeGroup = {
+		db = { Disabled = false, SkinID = "Modern Enhanced" },
+		AddButton = function(_, btn, regions, btnType, strict)
+			registeredButtons[#registeredButtons + 1] = {
+				btn = btn,
+				regions = regions,
+				btnType = btnType,
+				strict = strict,
+			}
+		end,
+		RegisterCallback = function(_, fn)
+			groupCb = fn
+		end,
+	}
+	local fakeMasque = {
+		Group = function(_, addon, groupName)
+			if addon == "RetPulse" and groupName == "Portrait Rings" then
+				return fakeGroup
+			end
+			return { AddButton = function() end }
+		end,
+		GetSkin = function(_, skinID)
+			return currentSkin
+		end,
+	}
+
+	local c = CreateEnv({
+		withUnitFrames = true,
+		targetExists = true,
+		targetClass = "ROGUE",
+		targetIsPlayer = true,
+		masqueProvider = fakeMasque,
+	})
+	local pr = c.ns:GetModule("PortraitRing")
+	local pSlot = pr.slots.player
+	local tSlot = pr.slots.target
+
+	AssertEq(#registeredButtons, 2, "Masque Portrait Rings group must register both player and target slots")
+	AssertEq(registeredButtons[1].strict, true, "Portrait Rings must use Strict=true in Masque AddButton")
+	Assert(registeredButtons[1].regions.IconBorder ~= nil, "Masque AddButton must supply IconBorder region")
+	AssertEq(registeredButtons[1].regions.Normal, false, "Masque AddButton must suppress Normal region")
+
+	-- Non-circle skin: must keep native circular ring and hide Masque frame
+	AssertEq(pSlot.ring:IsShown(), true, "Non-Circle Masque skin must fall back to native circular ring")
+	AssertEq(pSlot.masqueFrame:IsShown(), false, "Masque frame must stay hidden for Square/Blizzard skins")
+
+	-- Switch to Circle skin and fire Masque callback
+	currentSkin = { Shape = "Circle", SkinID = "ElvUI Circle" }
+	fakeGroup.db.SkinID = "ElvUI Circle"
+	Assert(type(groupCb) == "function", "PortraitRing must register a Masque group callback")
+	groupCb()
+
+	AssertEq(pSlot.ring:IsShown(), false, "Circle Masque skin must hide native ring")
+	AssertEq(pSlot.masqueFrame:IsShown(), true, "Circle Masque skin must show masqueFrame")
+	AssertEq(pSlot.masqueBorder._vc[1], 0.96, "Player Masque IconBorder must be tinted Paladin class color")
+	AssertEq(tSlot.masqueFrame:IsShown(), true, "Target Circle Masque skin must show masqueFrame")
+	AssertEq(tSlot.masqueBorder._vc[1], 1.00, "Target Masque IconBorder must be tinted Rogue class color")
+	AssertEq(tSlot.masqueBorder._vc[2], 0.96, "Target Masque IconBorder green must match Rogue")
+
+	-- Disable Masque group -> reverts to native circular ring
+	fakeGroup.db.Disabled = true
+	groupCb()
+	AssertEq(pSlot.ring:IsShown(), true, "Disabling Masque group must revert to native circular ring")
+	AssertEq(pSlot.masqueFrame:IsShown(), false, "Disabling Masque group must hide masqueFrame")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

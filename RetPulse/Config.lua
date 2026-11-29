@@ -43,6 +43,8 @@ function Config:OnInitialize()
 			"Enable RetPulse", "Turn the whole addon on or off.", function()
 				local ui = ns:GetModule("UI")
 				if ui then ui:Refresh() end
+				local pr = ns:GetModule("PortraitRing")
+				if pr then pr:Refresh() end
 			end)
 
 		self:AddCheckbox(category, "RetPulse_Locked", "locked",
@@ -126,6 +128,18 @@ function Config:OnInitialize()
 
 		self:AddCheckbox(category, "RetPulse_Effects", "effects",
 			"Holy effects", "Holy aura, ring and sparks around the icon.")
+
+		self:AddCheckbox(category, "RetPulse_PortraitRings", "portraitRings",
+			"Class-colored portrait rings", "Encircle your portrait and player target portraits with their class color (Masque-compatible).", function()
+				local pr = ns:GetModule("PortraitRing")
+				if pr then pr:Refresh() end
+			end)
+
+		self:AddCheckbox(category, "RetPulse_PortraitRingGlow", "portraitRingGlow",
+			"Portrait ring glow", "Add a subtle class-colored glow around the portrait ring.", function()
+				local pr = ns:GetModule("PortraitRing")
+				if pr then pr:Refresh() end
+			end)
 
 		self:AddCheckbox(category, "RetPulse_Sound", "sound",
 			"SWAP NOW sound", "Soft click when echoes hit cap and it is time to twist.")

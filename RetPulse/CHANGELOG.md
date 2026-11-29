@@ -2,6 +2,16 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.3.0] - 2026-11-29
+
+### Added
+- **Class-colored portrait rings** (`PortraitRing.lua` + `Media/portrait_ring.tga`): crisp Paladin-only circular ring around `PlayerFrame` and player `TargetFrame` portraits (hidden on NPCs), with optional subtle glow, Settings checkboxes under `HUD & Visuals`, and `/rp rings` toggle.
+- **Secret-safe enemy player colors**: passes WoW: Forever secret `UnitClassBase`/`UnitClass` values directly through `C_ClassColor.GetClassColor` into `Texture:SetVertexColor` so hostile players display their class color in PvP/combat.
+- **Shape-aware Masque integration**: exposes `RetPulse -> Portrait Rings` (`Strict = true`, `IconBorder`) for circular Masque skins (`Shape == "Circle"`) while cleanly falling back to the native circular ring when Masque is absent, disabled, or using square skins.
+
+### Fixed
+- **Release packaging**: bundled `Media/` textures in CurseForge release ZIPs.
+
 ## [2.2.1] - 2026-11-29
 
 ### Fixed

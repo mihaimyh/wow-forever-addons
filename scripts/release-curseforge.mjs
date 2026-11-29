@@ -211,6 +211,11 @@ function buildZip(addonName, addonDir, version, tocFiles) {
 		fs.copyFileSync(src, dst);
 	}
 
+	const mediaSrc = path.join(addonDir, "Media");
+	if (fs.existsSync(mediaSrc)) {
+		fs.cpSync(mediaSrc, path.join(stageAddon, "Media"), { recursive: true });
+	}
+
 	const zipPath = path.join(DIST_DIR, `${addonName}-${version}.zip`);
 	fs.rmSync(zipPath, { force: true });
 
