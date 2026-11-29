@@ -168,14 +168,21 @@ function UI:ShowStatusTooltip(anchorFrame)
 	end
 
 	GameTooltip:AddLine(" ")
+	if tel.SyncPauseState then tel:SyncPauseState() end
 	local progPct = math.floor(tel:GetXPProgress() * 100 + 0.5)
 	local xph = tel:GetXPPerHour()
 	local eta = tel:GetETASeconds()
 	GameTooltip:AddLine(string.format("Level %d Progress: %d / %d XP (%d%%) • Rested: %d%%",
 		tel.level or 1, tel.xp or 0, tel.maxXP or 1, progPct, tel:GetRestedPercent()), RESTED[1], RESTED[2], RESTED[3])
 	if xph > 0 then
-		GameTooltip:AddLine(string.format("Session Speed: %d XP/hr%s",
-			xph, eta and (" • Next level in ~" .. Fmt(eta)) or ""), IVORY[1], IVORY[2], IVORY[3])
+		local etaStr = eta and (eta >= 360000 and ">99h" or Fmt(eta)) or nil
+		local pauseReason = tel.GetPauseReason and tel:GetPauseReason() or nil
+		local pauseSuffix = pauseReason and string.format(" (Paused: %s)", pauseReason) or ""
+		GameTooltip:AddLine(string.format("Session Speed: %d XP/hr%s%s",
+			xph, etaStr and (" • Next level in ~" .. etaStr) or "", pauseSuffix), IVORY[1], IVORY[2], IVORY[3])
+	elseif (tel.xpEvents or 0) > 0 then
+		GameTooltip:AddLine(string.format("Session Speed: Warming up (%d/2 XP gains, %.0fs/60s active)",
+			math.min(2, tel.xpEvents or 0), math.min(60, tel.totalActiveElapsed or 0)), MUTED[1], MUTED[2], MUTED[3])
 	else
 		GameTooltip:AddLine("Session Speed: Gain XP to calculate XP/hr & ETA", MUTED[1], MUTED[2], MUTED[3])
 	end
@@ -1227,6 +1234,7 @@ function UI:UpdateDashboardWidgets(scanner, tel, adv, bonusPct, placing)
 	local db = ns.db or {}
 	local a = scanner.auras
 	local Fmt = T.FmtDuration
+	if tel.SyncPauseState then tel:SyncPauseState() end
 	local xph = tel:GetXPPerHour()
 	local eta = tel:GetETASeconds()
 	local restedPct = tel:GetRestedPercent()
@@ -1307,7 +1315,7 @@ function UI:UpdateDashboardWidgets(scanner, tel, adv, bonusPct, placing)
 
 	if eta and eta > 0 and (tel.level or 1) < (ns.MAX_LEVEL or 60) then
 		self.col3Lbl:SetText("TO LVL " .. tostring((tel.level or 1) + 1))
-		self.col3Val:SetText(Fmt(eta))
+		self.col3Val:SetText(eta >= 360000 and ">99h" or Fmt(eta))
 		self.col3Val:SetTextColor(GOLD_BRIGHT[1], GOLD_BRIGHT[2], GOLD_BRIGHT[3])
 	else
 		self.col3Lbl:SetText("RESTED XP")

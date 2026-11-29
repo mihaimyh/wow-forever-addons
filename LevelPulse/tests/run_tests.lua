@@ -29,6 +29,7 @@ local function CreateEnv(opts)
 	local isResting = opts.isResting or false
 	local isMounted = opts.isMounted or false
 	local onTaxi = opts.onTaxi or false
+	local isAFK = opts.isAFK or false
 	local outdoors = opts.outdoors ~= false
 	local inInstance = opts.inInstance or false
 	local dead = opts.dead or false
@@ -220,6 +221,7 @@ local function CreateEnv(opts)
 	function env.IsResting() return isResting end
 	function env.IsMounted() return isMounted end
 	function env.UnitOnTaxi() return onTaxi end
+	function env.UnitIsAFK() return isAFK end
 	function env.IsOutdoors() return outdoors end
 	function env.UnitIsDeadOrGhost() return dead end
 	function env.IsInInstance() return inInstance, inInstance and "party" or "none" end
@@ -367,6 +369,7 @@ local function CreateEnv(opts)
 		SetResting = function(v) isResting = v; ctrl.Fire("PLAYER_UPDATE_RESTING") end,
 		SetMounted = function(v) isMounted = v; ctrl.Fire("PLAYER_MOUNT_DISPLAY_CHANGED") end,
 		SetTaxi = function(v) onTaxi = v end,
+		SetAFK = function(v) isAFK = v; ctrl.Fire("PLAYER_FLAGS_CHANGED") end,
 		SetInstance = function(v) inInstance = v end,
 		SetXP = function(x, m, r)
 			curXP = x
@@ -587,8 +590,11 @@ Test("6. Combat Lockdown & Secret Auras safety: zero taint, clickBtn parented to
 	local tel = c.ns:GetModule("Telemetry")
 	AssertEq(ui.clickBtn:GetParent(), c.env.UIParent, "clickBtn must parent to UIParent to prevent combat taint")
 
-	-- Gain 3000 XP over 300 seconds (5 minutes) -> 36,000 XP/hr, remaining 12,000 XP -> ETA 1200s (20m)
-	c.Advance(300)
+	-- Gain 3000 XP over 300 active seconds (5 minutes, 2 events past 60s warmup) -> 36,000 XP/hr, remaining 12,000 XP -> ETA 1200s (20m)
+	c.Fire("PLAYER_STARTED_MOVING")
+	c.Advance(150)
+	c.SetXP(6500, 20000, 3500)
+	c.Advance(150)
 	c.SetXP(8000, 20000, 2000)
 	AssertEq(tel:GetXPPerHour(), 36000, "3000 XP in 300s = 36,000 XP/hr")
 	AssertEq(tel:GetETASeconds(), 1200, "12,000 remaining XP at 36k/hr = 1200s (20m)")
@@ -1028,6 +1034,116 @@ Test("15. Secure clickBtn and visibility state driver hide cleanly when action t
 	AssertEq(ui.clickBtnDriverActive, true, "Visibility state driver re-registers when active")
 	AssertEq(driverCalls[#driverCalls].op, "register", "RegisterStateDriver called when action reappears")
 	AssertEq(driverCalls[#driverCalls].state, "[combat] hide; show", "Visibility driver hides in combat")
+end)
+
+Test("16. EMA Telemetry: warmup, frozen between XP, stationary Idle & AFK/Inn/Taxi pause, 7m quest run, level-up & persistence", function()
+	-- 1. Warmup: requires >= 60s active AND >= 2 XP gains
+	local c = CreateEnv({ playerLevel = 26, xp = 7400, maxXP = 20000 })
+	local ui = c.ns:GetModule("UI")
+	local tel = c.ns:GetModule("Telemetry")
+
+	c.Advance(30)
+	c.SetXP(7700, 20000)
+	AssertEq(tel:GetXPPerHour(), 0, "1 XP event / 30s stays in warmup (0 XP/hr)")
+
+	c.Advance(30)
+	c.SetXP(8000, 20000)
+	ui:Refresh()
+	AssertEq(tel:GetXPPerHour(), 36000, "After 60s active + 2 XP gains (600 XP / 60s) -> 36,000 XP/hr")
+	AssertEq(tel:GetETASeconds(), 1200, "12,000 remaining XP at 36k/hr = 1200s (20m)")
+
+	-- 2. Frozen between XP gains: standing still 600s does NOT decay XP/hr or inflate ETA
+	c.Advance(600)
+	ui:Refresh()
+	AssertEq(tel:GetXPPerHour(), 36000, "Standing idle out of combat must not decay XP/hr")
+	AssertEq(tel:GetETASeconds(), 1200, "Standing idle out of combat must not creep ETA upward")
+	AssertEq(tel:GetPauseReason(), "Idle", "Standing stationary >= 120s sets Idle pause reason")
+
+	-- 3. Resume moving after stationary Idle pause: all 600s (including 120s detection delay) excluded
+	c.Fire("PLAYER_STARTED_MOVING")
+	AssertEq(tel:GetPauseReason(), nil, "Moving clears Idle pause immediately")
+	c.Advance(30)
+	c.SetXP(8300, 20000)
+	AssertEq(tel:GetXPPerHour(), 36000, "Idle time excluded cleanly; active 300 XP / 30s preserves 36,000 XP/hr")
+
+	-- 4. Long active quest run (7 minutes = 420s moving): NOT paused and NOT discarded!
+	c.Advance(420)
+	c.SetXP(12500, 20000) -- 4,200 XP in 420s = 36,000 XP/hr
+	AssertEq(tel:GetXPPerHour(), 36000, "7-minute active quest run counts both travel time and quest XP")
+
+	-- 5. Inn, Flight Path, and /afk pauses excluded; rapid Inn quest turn-in (dt=0) merges cleanly
+	c.SetResting(true)
+	c.Advance(900)
+	c.SetXP(13500, 20000) -- quest turn-in inside Inn right after questing
+	AssertEq(tel.sessionGainedXP, 6100, "Inn quest turn-in XP counted in sessionGainedXP")
+	c.SetResting(false)
+
+	c.SetTaxi(true)
+	ui:Refresh()
+	c.Advance(600)
+	c.SetTaxi(false)
+	ui:Refresh()
+
+	c.SetAFK(true)
+	c.Advance(300)
+	c.SetAFK(false)
+
+	c.Fire("PLAYER_STARTED_MOVING")
+	c.Advance(30)
+	c.SetXP(13800, 20000)
+	local xphAfterPauses = tel:GetXPPerHour()
+	Assert(xphAfterPauses > 38000 and xphAfterPauses < 50000,
+		"900s Inn + 600s Taxi + 300s AFK excluded from active denominator and Inn quest merged (got " .. tostring(xphAfterPauses) .. ")")
+
+	-- 6. Continuous-time EMA smooth adaptation (no cliff drop): slow 7.2k -> fast 36k converges smoothly
+	local cEma = CreateEnv({ playerLevel = 26, xp = 0, maxXP = 200000 })
+	local telEma = cEma.ns:GetModule("Telemetry")
+	cEma.Fire("PLAYER_STARTED_MOVING")
+	local x = 0
+	for _ = 1, 2 do
+		cEma.Advance(150)
+		x = x + 300 -- 7,200 XP/hr
+		cEma.SetXP(x, 200000)
+	end
+	AssertEq(telEma:GetXPPerHour(), 7200, "Initial slow pace = 7,200 XP/hr")
+	for _ = 1, 8 do
+		cEma.Advance(300)
+		x = x + 3000 -- 36,000 XP/hr for 40m (2 half-lives)
+		cEma.SetXP(x, 200000)
+	end
+	local adapted = telEma:GetXPPerHour()
+	Assert(adapted > 28000 and adapted <= 36000, "EMA converges smoothly toward 36,000 XP/hr without cliff drops (got " .. tostring(adapted) .. ")")
+
+	-- 7. Level-up carry accuracy (Ordering B: PLAYER_LEVEL_UP fires before UnitXP/UnitXPMax update)
+	local cLvl = CreateEnv({ playerLevel = 26, xp = 19800, maxXP = 20000 })
+	local telLvl = cLvl.ns:GetModule("Telemetry")
+	cLvl.Fire("PLAYER_STARTED_MOVING")
+	cLvl.Advance(30)
+	cLvl.SetXP(19900, 20000) -- +100 XP (event 1)
+	cLvl.Advance(30)
+	cLvl.Fire("PLAYER_LEVEL_UP", 27)
+	AssertEq(telLvl.level, 27, "PLAYER_LEVEL_UP immediately updates Telemetry level")
+	cLvl.SetXP(200, 22000) -- +100 carry + 200 new = +300 XP (event 2; EMA weights recent 36k/h slightly above 12k/h -> 24,104)
+	AssertEq(telLvl.sessionGainedXP, 400, "Ordering B computes exact carry XP without double-counting")
+	AssertEq(telLvl:GetXPPerHour(), 24104, "EMA carries seamlessly across level-up (expected 24,104 XP/hr)")
+
+	-- 8. Persistence across /reload & short relog (<= 15m), auto-reset (> 15m), and /lp resetxp
+	c.Fire("PLAYER_LOGOUT")
+	Assert(c.env.LevelPulseCharDB.telemetry ~= nil, "PLAYER_LOGOUT persists EMA telemetry to LevelPulseCharDB")
+	local savedDB = c.env.LevelPulseCharDB
+	local logoutTime = c.env.time()
+
+	local cReload = CreateEnv({ now = logoutTime + 300, playerLevel = 26, xp = 13800, maxXP = 20000, savedCharDB = savedDB })
+	local telReload = cReload.ns:GetModule("Telemetry")
+	Assert(telReload:GetXPPerHour() > 35000, "Reload/relog within 15m restores EMA immediately without re-entering warmup")
+
+	local cExpired = CreateEnv({ now = logoutTime + 1200, playerLevel = 26, xp = 13800, maxXP = 20000, savedCharDB = savedDB })
+	local telExpired = cExpired.ns:GetModule("Telemetry")
+	AssertEq(telExpired:GetXPPerHour(), 0, "Relog after >15m offline auto-resets telemetry session")
+
+	cReload.env.SlashCmdList.LEVELPULSE("resetxp")
+	AssertEq(telReload:GetXPPerHour(), 0, "/lp resetxp resets live XP/hr to 0")
+	AssertEq(cReload.env.LevelPulseCharDB.telemetry, nil, "/lp resetxp clears saved telemetry state")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

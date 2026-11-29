@@ -2,6 +2,12 @@
 
 All notable changes to **LevelPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [1.6.0] - 2026-11-29
+
+### Added
+- **Continuous-time EMA XP/hr & ETA telemetry**: upgraded `Telemetry.lua` to a 20-minute half-life exponential moving average with warmup gating (2 XP gains / 60s active), frozen rate between XP gains, automatic pause tracking (`Inn`, `Flight`, `Dead`, `AFK`, 2-minute stationary `Idle`), `>99h` ETA display cap, level-up handling, and 15-minute persistence across `/reload` and short relogs.
+- **Tooltip warmup & pause status**: added warmup progress and active pause reason (`Paused: ...`) display in the HUD status tooltip (`UI.lua`).
+
 ## [1.5.3] - 2026-11-29
 
 ### Fixed
