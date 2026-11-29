@@ -27,6 +27,12 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Check shared library sync
+        run: node scripts/sync-shared.mjs --check
+
+      - name: Run Shared library tests (fengari)
+        run: npx --yes --package=fengari-node-cli fengari Shared/tests/run_tests.lua
+
       - name: Run offline Lua tests (fengari)
         working-directory: RetPulse
         run: npx --yes --package=fengari-node-cli fengari tests/run_tests.lua

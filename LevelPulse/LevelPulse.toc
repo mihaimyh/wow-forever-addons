@@ -11,6 +11,8 @@
 ## AddonCompartmentFuncOnEnter: LevelPulse_OnCompartmentEnter
 ## AddonCompartmentFuncOnLeave: LevelPulse_OnCompartmentLeave
 
+Libs\PulseCore.lua
+Libs\PulseUI.lua
 Core.lua
 UITheme.lua
 Telemetry.lua

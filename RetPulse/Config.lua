@@ -402,44 +402,15 @@ function Config:OnInitialize()
 end
 
 function Config:AddCheckbox(category, name, variable, label, tooltip, onChange)
-	local defaultValue = ns.DEFAULTS and ns.DEFAULTS[variable]
-	if defaultValue == nil then defaultValue = false end
-	local setting = Settings.RegisterAddOnSetting(category, name, variable, ns.db,
-		Settings.VarType.Boolean, label, defaultValue == true)
-	self.settings[variable] = setting
-	Settings.CreateCheckbox(category, setting, tooltip)
-	if onChange then
-		setting:SetValueChangedCallback(function()
-			onChange()
-		end)
-	end
-	return setting
+	return ns.PulseUI.AddCheckbox(category, self.settings, name, variable, label, tooltip, onChange)
 end
 
 function Config:AddSlider(category, name, variable, label, minVal, maxVal, step, tooltip, onChange)
-	local defaultValue = ns.DEFAULTS and ns.DEFAULTS[variable]
-	if defaultValue == nil then defaultValue = minVal end
-	local setting = Settings.RegisterAddOnSetting(category, name, variable, ns.db,
-		Settings.VarType.Number, label, defaultValue)
-	self.settings[variable] = setting
-	local sliderOptions = Settings.CreateSliderOptions(minVal, maxVal, step)
-	if MinimalSliderWithSteppersMixin and MinimalSliderWithSteppersMixin.Label then
-		sliderOptions:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right)
-	end
-	Settings.CreateSlider(category, setting, sliderOptions, tooltip)
-	if onChange then
-		setting:SetValueChangedCallback(function()
-			onChange()
-		end)
-	end
-	return setting
+	return ns.PulseUI.AddSlider(category, self.settings, name, variable, label, minVal, maxVal, step, tooltip, onChange)
 end
 
 function Config:Sync(variable)
-	local setting = self.settings and self.settings[variable]
-	if setting and setting.SetValue then
-		pcall(setting.SetValue, setting, ns.db[variable], true)
-	end
+	ns.PulseUI.SyncSetting(self.settings, variable)
 end
 
 function Config:Open()

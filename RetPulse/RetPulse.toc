@@ -10,6 +10,8 @@
 ## AddonCompartmentFuncOnEnter: RetPulse_OnCompartmentEnter
 ## AddonCompartmentFuncOnLeave: RetPulse_OnCompartmentLeave
 
+Libs\PulseCore.lua
+Libs\PulseUI.lua
 Core.lua
 Keybinds.lua
 WeaponEngine.lua

@@ -5,8 +5,7 @@ local addonName, ns = ...
 -------------------------------------------------------------------------------
 -- WoW: Forever is the Camelot game type inside the Mainline client family.
 -- Midnight's addon restrictions apply: no combat log, secret values in combat.
-ns.addonName = addonName
-ns.IsForever = WOW_PROJECT_ID == (WOW_PROJECT_CAMELOT or 18)
+ns.printColor = "c8a44a"
 
 -- Rank-independent spell names. IDs differ per rank, so we resolve by name.
 ns.SPELLS = {
@@ -118,348 +117,18 @@ local DEFAULTS = {
 
 ns.DEFAULTS = DEFAULTS
 
-local function ApplyDefaults(db, defaults)
-	for k, v in pairs(defaults) do
-		if type(v) == "table" then
-			if type(db[k]) ~= "table" then db[k] = {} end
-			ApplyDefaults(db[k], v)
-		elseif db[k] == nil then
-			db[k] = v
-		end
-	end
-	return db
-end
-
--------------------------------------------------------------------------------
--- Event dispatcher (many handlers per event, one frame)
--------------------------------------------------------------------------------
-local eventFrame = CreateFrame("Frame")
-local handlers = {}
-local blockedEvents = {}
-
-function ns:On(event, fn)
-	if not handlers[event] then
-		handlers[event] = {}
-		local ok = pcall(eventFrame.RegisterEvent, eventFrame, event)
-		if not ok then
-			blockedEvents[event] = true
-			ns:Print("|cffff5555event blocked on this client|r", event)
-		end
-	end
-	table.insert(handlers[event], fn)
-end
-
-function ns:IsEventBlocked(event)
-	return blockedEvents[event] == true
-end
-
-function ns:Off(event, fn)
-	local list = handlers[event]
-	if not list then return end
-	for i = #list, 1, -1 do
-		if list[i] == fn then table.remove(list, i) end
-	end
-	if #list == 0 then
-		handlers[event] = nil
-		eventFrame:UnregisterEvent(event)
-	end
-end
-
-eventFrame:SetScript("OnEvent", function(_, event, ...)
-	local list = handlers[event]
-	if not list then return end
-	for _, fn in ipairs(list) do
-		fn(event, ...)
-	end
-end)
-
 -- Debug output is written into RetPulseDB.debugLog and flushed to disk by the
 -- next /reload, so nothing has to be copied out of the game client.
 local debugBuffer
 
--------------------------------------------------------------------------------
--- Helpers
--------------------------------------------------------------------------------
-function ns:Print(...)
-	local count = select("#", ...)
-	local parts = {}
-	for i = 1, count do
-		local v = select(i, ...)
-		parts[i] = ns.IsSecret(v) and "SECRET" or tostring(v)
-	end
-	local line = table.concat(parts, " ")
-	print("|cffc8a44a" .. addonName .. "|r:", line)
+ns._onPrintLine = function(line)
 	if debugBuffer then
 		table.insert(debugBuffer, line)
 	end
 end
 
--- Errors are recorded in the SavedVariables, because chat is not readable here.
-function ns:RecordError(where, err)
-	if ns.db then
-		ns.db.lastError = tostring(where) .. ": " .. tostring(err) .. " @ " .. tostring(date("%H:%M:%S"))
-	end
-end
-
-function ns.IsSecret(value)
-	if value == nil then return false end
-	if issecretvalue ~= nil and issecretvalue(value) then return true end
-	if issecrettable ~= nil and issecrettable(value) then return true end
-	return false
-end
-
--- True only when a value can be used for arithmetic and comparisons.
-function ns.IsReadable(value)
-	if value == nil then return false end
-	if ns.IsSecret(value) then return false end
-	local t = type(value)
-	return t == "number" or t == "string" or t == "boolean"
-end
-
-function ns.AreAurasSecret()
-	if C_Secrets and C_Secrets.ShouldAurasBeSecret then
-		local ok, secret = pcall(C_Secrets.ShouldAurasBeSecret)
-		if ok and not ns.IsSecret(secret) and secret == true then
-			return true
-		end
-	end
-	return false
-end
-
-function ns.SafeBool(fn, ...)
-	if type(fn) ~= "function" then return nil end
-	local ok, val = pcall(fn, ...)
-	if not ok or not ns.IsReadable(val) then return nil end
-	return val and true or false
-end
-
-function ns.SafeUnitGUID(unit)
-	if not unit or not UnitGUID then return nil end
-	local ok, guid = pcall(UnitGUID, unit)
-	if ok and ns.IsReadable(guid) and type(guid) == "string" and guid ~= "" then
-		return guid
-	end
-	return nil
-end
-
-function ns.SafeUnitName(unit)
-	if not unit or not UnitName then return nil end
-	local ok, name = pcall(UnitName, unit)
-	if ok and ns.IsReadable(name) and type(name) == "string" and name ~= "" then
-		return name
-	end
-	return nil
-end
-
-function ns.NormalizePlayerName(name)
-	if type(name) ~= "string" or ns.IsSecret(name) then return nil end
-	local stripped = name:gsub("%s*%(%*%)$", ""):gsub("%s*%-.+$", "")
-	if strtrim then
-		stripped = strtrim(stripped)
-	else
-		stripped = stripped:gsub("^%s+", ""):gsub("%s+$", "")
-	end
-	if stripped == "" or stripped == "Unknown" or (UNKNOWNOBJECT and stripped == UNKNOWNOBJECT) then
-		return nil
-	end
-	return stripped
-end
-
-function ns.SplitPlayerName(name)
-	local full = ns.NormalizePlayerName(name)
-	if not full then return nil, nil, nil end
-	local first, last = full:match("^(%S+)%s+(.+)$")
-	if first then
-		return full, first, last
-	end
-	return full, full, nil
-end
-
-function ns.GetPlayerNameKeys(name)
-	local full, first = ns.SplitPlayerName(name)
-	if not full then return {} end
-	if first and first ~= full then
-		return { full, first }
-	end
-	return { full }
-end
-
-function ns.SamePlayerName(a, b)
-	local na = ns.NormalizePlayerName(a)
-	local nb = ns.NormalizePlayerName(b)
-	if not na or not nb then return false end
-	if na == nb then return true end
-	return na:sub(1, #nb + 1) == (nb .. " ") or nb:sub(1, #na + 1) == (na .. " ")
-end
-
-function ns.SafeNormalizedUnitName(unit)
-	return ns.NormalizePlayerName(ns.SafeUnitName(unit))
-end
-
-function ns.SafeUnitClass(unit)
-	if not unit or not UnitClass then return nil end
-	local ok, localized, file = pcall(UnitClass, unit)
-	if not ok then return nil end
-	if type(file) == "string" and not ns.IsSecret(file) and file ~= "" then
-		return file
-	end
-	if file == nil and type(localized) == "string" and not ns.IsSecret(localized) and localized ~= "" then
-		return localized
-	end
-	return nil
-end
-
-function ns.GetClassColorRGB(classToken, allowSecret)
-	local isSecretToken = ns.IsSecret(classToken)
-	if not isSecretToken and (type(classToken) ~= "string" or classToken == "") then
-		return false
-	end
-
-	local function ValidChannel(v)
-		if allowSecret and ns.IsSecret(v) then return true end
-		return ns.IsReadable(v) and type(v) == "number"
-	end
-
-	local r, g, b
-	if C_ClassColor and type(C_ClassColor.GetClassColor) == "function" then
-		local okColor, color = pcall(C_ClassColor.GetClassColor, classToken)
-		if okColor and type(color) == "table" then
-			if type(color.GetRGB) == "function" then
-				local okRGB, cr, cg, cb = pcall(color.GetRGB, color)
-				if okRGB then r, g, b = cr, cg, cb end
-			end
-			if not ValidChannel(r) or not ValidChannel(g) or not ValidChannel(b) then
-				r, g, b = color.r, color.g, color.b
-			end
-		end
-	end
-
-	if not isSecretToken and (not ValidChannel(r) or not ValidChannel(g) or not ValidChannel(b))
-		and type(RAID_CLASS_COLORS) == "table" then
-		local color = RAID_CLASS_COLORS[classToken]
-		if type(color) == "table" then
-			if type(color.GetRGB) == "function" then
-				local okRGB, cr, cg, cb = pcall(color.GetRGB, color)
-				if okRGB then r, g, b = cr, cg, cb end
-			end
-			if not ValidChannel(r) or not ValidChannel(g) or not ValidChannel(b) then
-				r, g, b = color.r, color.g, color.b
-			end
-		end
-	end
-
-	if not ValidChannel(r) or not ValidChannel(g) or not ValidChannel(b) then
-		return false
-	end
-	return true, r, g, b
-end
-
-function ns.ForEachGroupUnit(fn)
-	if type(fn) ~= "function" or ns.SafeBool(IsInGroup) ~= true then return nil end
-	local inRaid = ns.SafeBool(IsInRaid) == true
-	local total = GetNumGroupMembers and GetNumGroupMembers() or 0
-	local prefix = inRaid and "raid" or "party"
-	local maxUnits = inRaid and math.min(total, 40) or math.min(total, 4)
-	for idx = 1, maxUnits do
-		local a, b, c, d = fn(prefix .. idx, idx)
-		if a ~= nil then
-			return a, b, c, d
-		end
-	end
-	return nil
-end
-
--- Shared, secret-safe spell helpers (one implementation for every module).
-function ns.GetSpellNameByID(spellID)
-	if type(spellID) ~= "number" or ns.IsSecret(spellID) then return nil end
-	if not C_Spell or not C_Spell.GetSpellInfo then return nil end
-	local ok, info = pcall(C_Spell.GetSpellInfo, spellID)
-	if not ok or type(info) ~= "table" then return nil end
-	local name = info.name
-	if type(name) ~= "string" or ns.IsSecret(name) then return nil end
-	return name
-end
-
--- Resolves by name so every spell rank counts as known.
-function ns.IsSpellKnownByName(name)
-	if not name then return false end
-	if not (C_Spell and C_Spell.GetSpellIDForSpellIdentifier and C_SpellBook and C_SpellBook.IsSpellKnown) then
-		return false
-	end
-	local okId, id = pcall(C_Spell.GetSpellIDForSpellIdentifier, name)
-	if not okId or type(id) ~= "number" or ns.IsSecret(id) then return false end
-	local okK, known = pcall(C_SpellBook.IsSpellKnown, id)
-	if not okK or ns.IsSecret(known) then return false end
-	return known and true or false
-end
-
--- Triggered melee proc spell IDs that share the Seal buff's name and fire
--- UNIT_SPELLCAST_SUCCEEDED on swing procs (e.g. Seal of Command 20424).
-local SEAL_PROC_SPELL_IDS = {
-	[20424] = true, [20944] = true, [20945] = true, [20946] = true, [20947] = true, [27172] = true, -- Seal of Command
-	[25742] = true, -- Seal of Righteousness
-	[20170] = true, -- Seal of Justice
-	[20167] = true, [20333] = true, [20334] = true, [20340] = true, [27161] = true, -- Seal of Light
-	[20168] = true, [20350] = true, [20351] = true, [27167] = true, -- Seal of Wisdom
-}
-
--- True only for actual player Seal buff casts, never triggered melee proc casts.
-function ns.IsSealBuffCast(spellID, name)
-	if type(name) ~= "string" or name:find("^Seal of ") == nil then return false end
-	if type(spellID) == "number" and not ns.IsSecret(spellID) then
-		if SEAL_PROC_SPELL_IDS[spellID] then return false end
-		if C_SpellBook and C_SpellBook.IsSpellKnown and ns.IsSpellKnownByName(name) then
-			local okK, known = pcall(C_SpellBook.IsSpellKnown, spellID)
-			local isKnown = okK and ns.IsReadable(known) and known == true
-			if not isKnown and C_SpellBook.IsSpellKnownOrInSpellBook then
-				local okB, inBook = pcall(C_SpellBook.IsSpellKnownOrInSpellBook, spellID)
-				isKnown = okB and ns.IsReadable(inBook) and inBook == true
-			end
-			if okK and ns.IsReadable(known) and not isKnown then
-				return false
-			end
-		end
-	end
-	return true
-end
-
--- Debug-friendly tostring that never throws on secret values.
-function ns.Safe(value, fallback)
-	if value == nil then return fallback end
-	if ns.IsSecret(value) then return "secret" end
-	if type(value) == "table" then return "table" end
-	return tostring(value)
-end
-
 function ns.DefaultPosition()
 	return { point = "BOTTOM", relativePoint = "BOTTOM", x = 0, y = 220 }
-end
-
--- Work that touches secure frames must wait for combat to end.
-local outOfCombatQueue = {}
-
-function ns:RunOutOfCombat(fn)
-	if InCombatLockdown() then
-		table.insert(outOfCombatQueue, fn)
-	else
-		fn()
-	end
-end
-
--------------------------------------------------------------------------------
--- Modules
--------------------------------------------------------------------------------
-ns.modules = {}
-
-function ns:NewModule(name)
-	local module = { name = name }
-	ns.modules[name] = module
-	table.insert(ns.modules, module)
-	return module
-end
-
-function ns:GetModule(name)
-	return ns.modules[name]
 end
 
 function ns:SyncVisibilityFields()
@@ -546,52 +215,23 @@ ns:On("ADDON_LOADED", function(_, loadedName)
 		end
 		RetPulseDB.schema = schema
 	end
-	RetPulseDB = ApplyDefaults(RetPulseDB, DEFAULTS)
+	RetPulseDB = ns.ApplyDefaults(RetPulseDB, DEFAULTS)
 	ns.db = RetPulseDB
 	ns:SyncVisibilityFields()
 	ns.db.bracketsIcy = (ns.db.bracketMode == "icy")
 	ns.db.lastLoad = date("%Y-%m-%d %H:%M:%S")
 
-	for _, module in ipairs(ns.modules) do
-		if module.OnInitialize then
-			local ok, err = pcall(module.OnInitialize, module)
-			if not ok then
-				ns:Print("|cffff5555" .. module.name .. ":OnInitialize|r", err)
-				ns:RecordError(module.name .. ":OnInitialize", err)
-			end
-		end
-	end
+	ns:InitModules("OnInitialize", true)
 end)
 
 ns:On("PLAYER_LOGIN", function()
 	if not ns.IsPaladin then return end
-	for _, module in ipairs(ns.modules) do
-		if module.OnLogin then
-			local ok, err = pcall(module.OnLogin, module)
-			if not ok then
-				ns:Print("|cffff5555" .. module.name .. ":OnLogin|r", err)
-				ns:RecordError(module.name .. ":OnLogin", err)
-			end
-		end
-	end
-end)
-
-ns:On("PLAYER_REGEN_ENABLED", function()
-	local queue = outOfCombatQueue
-	outOfCombatQueue = {}
-	for _, fn in ipairs(queue) do fn() end
+	ns:InitModules("OnLogin", true)
 end)
 
 -------------------------------------------------------------------------------
 -- Slash commands
 -------------------------------------------------------------------------------
-local function ClampScale(value)
-	if not value then return nil end
-	if value < 0.5 then return 0.5 end
-	if value > 2.0 then return 2.0 end
-	return value
-end
-
 function ns:HandleSlash(msg)
 	if not ns.IsPaladin then
 		ns:Print("RetPulse only runs on Paladins.")
@@ -735,7 +375,7 @@ function ns:HandleSlash(msg)
 		ns:Print("SWAP NOW sound:", ns.db.sound and "on" or "off")
 		return
 	elseif cmd == "scale" then
-		local value = ClampScale(tonumber(rest))
+		local value = ns.ClampScale(tonumber(rest))
 		if not value then
 			ns:Print("usage: /retpulse scale 0.5 - 2.0")
 			return

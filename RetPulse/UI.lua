@@ -48,29 +48,7 @@ local function Fmt(value)
 end
 
 -- Class-colored display name for HUD status lines (BUFF: / DISPEL:).
--- Uses |cffRRGGBB escape codes so "BUFF: " keeps the status tint while the
--- name renders in RAID_CLASS_COLORS / C_ClassColor.
-local function ClassColoredName(unit, name)
-	local display = name
-	if type(display) ~= "string" or display == "" or (ns.IsSecret and ns.IsSecret(display)) then
-		display = (type(unit) == "string" and unit) or ""
-	end
-	if display == "" then return display end
-
-	local classFile = (type(unit) == "string" and unit ~= "") and ns.SafeUnitClass(unit) or nil
-	if not classFile then return display end
-
-	local ok, r, g, b = ns.GetClassColorRGB(classFile, false)
-	if not ok then
-		return display
-	end
-
-	return string.format("|cff%02x%02x%02x%s|r",
-		math.floor(r * 255 + 0.5),
-		math.floor(g * 255 + 0.5),
-		math.floor(b * 255 + 0.5),
-		display)
-end
+local ClassColoredName = ns.PulseUI.ClassColoredName
 
 local function CreateKeybindPill(parent)
 	local holder = CreateFrame("Frame", nil, parent)
@@ -662,28 +640,7 @@ end
 -- StepAnimations and frame:Hide()/Show() become protected in combat and trigger
 -- taint blocks when switching to Nameplate Mode).
 function UI:SyncClickBtnAnchor()
-	local btn = self.clickBtn
-	if not btn or not self.main or not self.frame or InCombatLockdown() then return end
-
-	if self.frame.GetScale and btn.SetScale then
-		local okS, scale = pcall(self.frame.GetScale, self.frame)
-		if okS and ns.IsReadable(scale) and type(scale) == "number" and scale > 0 then
-			pcall(btn.SetScale, btn, scale)
-		end
-	end
-
-	if self.main.GetCenter and self.main.GetSize then
-		local okC, cx, cy = pcall(self.main.GetCenter, self.main)
-		local okSz, w, h = pcall(self.main.GetSize, self.main)
-		if okC and ns.IsReadable(cx) and ns.IsReadable(cy)
-			and type(cx) == "number" and type(cy) == "number"
-			and okSz and ns.IsReadable(w) and ns.IsReadable(h)
-			and type(w) == "number" and type(h) == "number" and w > 0 and h > 0 then
-			btn:ClearAllPoints()
-			btn:SetSize(w, h)
-			btn:SetPoint("CENTER", UIParent, "BOTTOMLEFT", cx, cy)
-		end
-	end
+	ns.PulseUI.SyncSecureAnchor(self.clickBtn, self.main, self.frame)
 end
 
 function UI:BuildClickCast(frame, main, cooldown)
@@ -846,9 +803,8 @@ end
 -- Optional Masque support: lets Masque skin the nameplate icons (and HUD icons)
 -- without any hard dependency when Masque is not installed.
 function UI:InitMasque()
-	if not LibStub then return end
-	local ok, MSQ = pcall(LibStub, "Masque", true)
-	if not ok or not MSQ or type(MSQ.Group) ~= "function" then return end
+	local MSQ = ns.PulseUI.GetMasque()
+	if not MSQ then return end
 
 	if self.npMain and self.npMainIcon then
 		local okG, npGroup = pcall(MSQ.Group, MSQ, "RetPulse", "Nameplate Icons")

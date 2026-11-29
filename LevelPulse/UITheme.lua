@@ -117,29 +117,11 @@ end
 -------------------------------------------------------------------------------
 -- Pixel & Backdrop Helpers (DungeonJournal Chrome)
 -------------------------------------------------------------------------------
-function UITheme.SetPixelSize(region, w, h)
-	if PixelUtil and PixelUtil.SetSize then
-		PixelUtil.SetSize(region, w, h)
-	else
-		region:SetSize(w, h)
-	end
-end
+local PUI = ns.PulseUI
 
-function UITheme.SetPixelWidth(region, w)
-	if PixelUtil and PixelUtil.SetWidth then
-		PixelUtil.SetWidth(region, w)
-	else
-		region:SetWidth(w)
-	end
-end
-
-function UITheme.SetPixelHeight(region, h)
-	if PixelUtil and PixelUtil.SetHeight then
-		PixelUtil.SetHeight(region, h)
-	else
-		region:SetHeight(h)
-	end
-end
+UITheme.SetPixelSize = PUI.SetPixelSize
+UITheme.SetPixelWidth = PUI.SetPixelWidth
+UITheme.SetPixelHeight = PUI.SetPixelHeight
 
 -- Rounded bronze-bordered tracker backdrop (identical to ForeverDungeonJournalRunTracker)
 function UITheme.ApplyTrackerBackdrop(frame)

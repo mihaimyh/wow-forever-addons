@@ -10,6 +10,7 @@
 ## AddonCompartmentFuncOnEnter: GoldPulse_OnCompartmentEnter
 ## AddonCompartmentFuncOnLeave: GoldPulse_OnCompartmentLeave
 
+Libs\PulseCore.lua
 Core.lua
 Prices.lua
 Watchlist.lua

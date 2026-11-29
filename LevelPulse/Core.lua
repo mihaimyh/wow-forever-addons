@@ -3,8 +3,7 @@ local addonName, ns = ...
 -------------------------------------------------------------------------------
 -- LevelPulse — Smart XP Buff & Leveling Telemetry Advisor for WoW: Forever
 -------------------------------------------------------------------------------
-ns.addonName = addonName
-ns.IsForever = WOW_PROJECT_ID == (WOW_PROJECT_CAMELOT or 18)
+ns.printColor = "efc761"
 ns.MAX_LEVEL = 60
 
 local DEFAULTS = {
@@ -39,136 +38,8 @@ local CHAR_DEFAULTS = {
 ns.DEFAULTS = DEFAULTS
 ns.CHAR_DEFAULTS = CHAR_DEFAULTS
 
-local function ApplyDefaults(db, defaults)
-	for k, v in pairs(defaults) do
-		if type(v) == "table" then
-			if type(db[k]) ~= "table" then db[k] = {} end
-			ApplyDefaults(db[k], v)
-		elseif db[k] == nil then
-			db[k] = v
-		end
-	end
-	return db
-end
-
--------------------------------------------------------------------------------
--- Secret-value & safety helpers (Forever 16001)
--------------------------------------------------------------------------------
-function ns.IsSecret(value)
-	if value == nil then return false end
-	if issecretvalue ~= nil and issecretvalue(value) then return true end
-	if issecrettable ~= nil and issecrettable(value) then return true end
-	return false
-end
-
-function ns.IsReadable(value)
-	if value == nil then return false end
-	if ns.IsSecret(value) then return false end
-	local t = type(value)
-	return t == "number" or t == "string" or t == "boolean"
-end
-
-function ns.SafeBool(fn, ...)
-	if type(fn) ~= "function" then return nil end
-	local ok, val = pcall(fn, ...)
-	if not ok or not ns.IsReadable(val) then return nil end
-	return val and true or false
-end
-
-function ns.AreAurasSecret()
-	if C_Secrets and C_Secrets.ShouldAurasBeSecret then
-		local ok, secret = pcall(C_Secrets.ShouldAurasBeSecret)
-		if ok and not ns.IsSecret(secret) and secret == true then
-			return true
-		end
-	end
-	return false
-end
-
 function ns.DefaultPosition()
 	return { point = "TOP", relativePoint = "TOP", x = 0, y = -110 }
-end
-
-function ns:Print(...)
-	local count = select("#", ...)
-	local parts = {}
-	for i = 1, count do
-		local v = select(i, ...)
-		parts[i] = ns.IsSecret(v) and "SECRET" or tostring(v)
-	end
-	print("|cffefc761" .. addonName .. "|r:", table.concat(parts, " "))
-end
-
-function ns:RecordError(where, err)
-	if ns.db then
-		ns.db.lastError = tostring(where) .. ": " .. tostring(err) .. " @ " .. tostring(date("%H:%M:%S"))
-	end
-end
-
--------------------------------------------------------------------------------
--- Event dispatcher & Out-of-Combat queue
--------------------------------------------------------------------------------
-local eventFrame = CreateFrame("Frame")
-local handlers = {}
-
-function ns:On(event, fn)
-	if not handlers[event] then
-		handlers[event] = {}
-		pcall(eventFrame.RegisterEvent, eventFrame, event)
-	end
-	table.insert(handlers[event], fn)
-end
-
-function ns:Off(event, fn)
-	local list = handlers[event]
-	if not list then return end
-	for i = #list, 1, -1 do
-		if list[i] == fn then table.remove(list, i) end
-	end
-	if #list == 0 then
-		handlers[event] = nil
-		pcall(eventFrame.UnregisterEvent, eventFrame, event)
-	end
-end
-
-eventFrame:SetScript("OnEvent", function(_, event, ...)
-	local list = handlers[event]
-	if not list then return end
-	for _, fn in ipairs(list) do
-		fn(event, ...)
-	end
-end)
-
-local outOfCombatQueue = {}
-
-function ns:RunOutOfCombat(fn)
-	if InCombatLockdown and InCombatLockdown() then
-		table.insert(outOfCombatQueue, fn)
-	else
-		fn()
-	end
-end
-
-ns:On("PLAYER_REGEN_ENABLED", function()
-	local queue = outOfCombatQueue
-	outOfCombatQueue = {}
-	for _, fn in ipairs(queue) do fn() end
-end)
-
--------------------------------------------------------------------------------
--- Module registry & lifecycle
--------------------------------------------------------------------------------
-ns.modules = {}
-
-function ns:NewModule(name)
-	local module = { name = name }
-	ns.modules[name] = module
-	table.insert(ns.modules, module)
-	return module
-end
-
-function ns:GetModule(name)
-	return ns.modules[name]
 end
 
 function ns:NotifySetting()
@@ -178,43 +49,22 @@ end
 
 ns:On("ADDON_LOADED", function(_, loadedName)
 	if loadedName ~= addonName then return end
-	LevelPulseDB = ApplyDefaults(LevelPulseDB or {}, DEFAULTS)
-	LevelPulseCharDB = ApplyDefaults(LevelPulseCharDB or {}, CHAR_DEFAULTS)
+	LevelPulseDB = ns.ApplyDefaults(LevelPulseDB or {}, DEFAULTS)
+	LevelPulseCharDB = ns.ApplyDefaults(LevelPulseCharDB or {}, CHAR_DEFAULTS)
 	ns.db = LevelPulseDB
 	ns.char = LevelPulseCharDB
 	ns.db.lastLoad = date("%Y-%m-%d %H:%M:%S")
 
-	for _, module in ipairs(ns.modules) do
-		if module.OnInitialize then
-			local ok, err = pcall(module.OnInitialize, module)
-			if not ok then
-				ns:RecordError(module.name .. ":OnInitialize", err)
-			end
-		end
-	end
+	ns:InitModules("OnInitialize", false)
 end)
 
 ns:On("PLAYER_LOGIN", function()
-	for _, module in ipairs(ns.modules) do
-		if module.OnLogin then
-			local ok, err = pcall(module.OnLogin, module)
-			if not ok then
-				ns:RecordError(module.name .. ":OnLogin", err)
-			end
-		end
-	end
+	ns:InitModules("OnLogin", false)
 end)
 
 -------------------------------------------------------------------------------
 -- Slash commands (/levelpulse, /lp) & Addon Compartment
 -------------------------------------------------------------------------------
-local function ClampScale(value)
-	if not value then return nil end
-	if value < 0.5 then return 0.5 end
-	if value > 2.0 then return 2.0 end
-	return value
-end
-
 function ns:HandleSlash(msg)
 	if not ns.db then return end
 	msg = strtrim(msg or "")
@@ -256,7 +106,7 @@ function ns:HandleSlash(msg)
 		ns:Print("snoozed reminders cleared")
 		return
 	elseif cmd == "scale" then
-		local s = ClampScale(tonumber(rest))
+		local s = ns.ClampScale(tonumber(rest))
 		if not s then
 			ns:Print("usage: /lp scale 0.5 - 2.0")
 			return

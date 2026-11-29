@@ -86,6 +86,7 @@ function PvPEngine:OnLogin()
 		local now = GetTime()
 
 		if unit == "player" then
+			if not ns.IsPlayerSpellCast(spellID, name) then return end
 			if name == ns.SPELLS.HAMMER_OF_JUSTICE and self:IsPvpTarget() then
 				local key = self:GetTargetKey()
 				local entry = self.stunDR[key]

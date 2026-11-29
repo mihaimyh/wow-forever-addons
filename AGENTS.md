@@ -14,6 +14,29 @@ Guidelines for agents building and maintaining addons in this repository (`RetPu
 - Local MCP server (`wow-forever-mcp`, source in `mcp-server/index.mjs`): use `client_status`, `read_saved_vars`, `read_lua_errors`, `search_wow_api`, `read_framexml`, `validate_addon`, and `capture_wow_screenshot` when debugging SavedVariables, inspecting exported `16001` API docs, or validating addons.
 - **CurseForge CI/CD (`RetPulse`, Project ID `1822620`)**: `.pkgmeta` + `.github/workflows/release-retpulse.yml` run the offline Lua test suite and publish automatically via `BigWigsMods/packager@v2` using the `CF_API_KEY` GitHub secret. To release a new version, bump `## Version:` in `RetPulse/RetPulse.toc`, commit, and push a `v*` tag (`git tag vX.Y.Z && git push --tags`). Never commit API tokens.
 
+## Shared Libraries (`Shared/` → `<Addon>/Libs/`)
+
+Reusable WoW: Forever (`16001`) helpers live in **`Shared/`** and are embedded into each addon's private namespace (`local addonName, ns = ...`) under `<Addon>/Libs/`. **Never edit `<Addon>/Libs/*.lua` directly** — always edit the canonical files in `Shared/` and sync them with `node scripts/sync-shared.mjs`.
+
+- **Why embedded copies?** Every addon stays 100% standalone on CurseForge (zero external dependencies, zero globals, no cross-addon version conflicts). `scripts/release-curseforge.mjs` auto-syncs `Libs/` before packaging, and CI enforces `node scripts/sync-shared.mjs --check`.
+- **`Shared/PulseCore.lua`** (attaches to `ns`):
+  - **Lifecycle & plumbing**: `ns.addonName`, `ns.IsForever`, `ns.ApplyDefaults(db, defaults)`, `ns.ClampScale(value, minVal, maxVal)`, `ns:Print(...)` (configurable via `ns.printColor` and optional `ns._onPrintLine`), `ns:RecordError(where, err)`, `ns:On(event, fn)` / `ns:Off(event, fn)` / `ns:IsEventBlocked(event)` (set `ns.safeEvents = true` to wrap handlers in `pcall`), `ns:RunOutOfCombat(fn)`, `ns:NewModule(name)`, `ns:GetModule(name)`, `ns:InitModules(hookName, printErrors)`.
+  - **Secret-value & unit safety**: `ns.IsSecret` (supports `.` and `:` calls), `ns.IsReadable`, `ns.AreAurasSecret`, `ns.SafeBool`, `ns.Safe`, `ns.SafeUnitGUID`, `ns.SafeUnitName`, `ns.SafeUnitClass`, `ns.GetClassColorRGB`.
+  - **Forever surname & group helpers**: `ns.NormalizePlayerName`, `ns.SplitPlayerName`, `ns.GetPlayerNameKeys`, `ns.SamePlayerName`, `ns.SafeNormalizedUnitName`, `ns.ForEachGroupUnit`.
+  - **Spell & proc guards**: `ns.GetSpellNameByID`, `ns.IsSpellKnownByName`, `ns.SEAL_PROC_SPELL_IDS`, `ns.IsPlayerSpellCast(spellID, name, extraProcIDs)`, `ns.IsSealBuffCast(spellID, name)`.
+- **`Shared/PulseUI.lua`** (attaches to `ns.PulseUI`):
+  - **Pixels & color**: `SetPixelSize`, `SetPixelWidth`, `SetPixelHeight`, `SetSolid`, `ColorBorder`, `ClassColoredName(unit, name)`.
+  - **Zero-taint & integrations**: `SyncSecureAnchor(btn, targetRegion, parentFrame)` (anchors a `UIParent`-parented `SecureActionButtonTemplate` out of combat), `GetMasque()`.
+  - **Native Settings API**: `AddSectionHeader`, `AddCheckbox`, `AddSlider`, `AddDropdown`, `AddActionButton`, `SyncSetting`.
+- **Adopting in a new addon**:
+  1. Add `Libs\PulseCore.lua` (and `Libs\PulseUI.lua` if needed) at the top of `<Addon>/<Addon>.toc` before `Core.lua`.
+  2. Run `node scripts/sync-shared.mjs` to copy the files into `<Addon>/Libs/`.
+  3. In `<Addon>/tests/run_tests.lua`, load `"Libs/PulseCore.lua"` (and `"Libs/PulseUI.lua"`) before `"Core.lua"`.
+- **Testing `Shared/`**: run from repo root:
+  ```powershell
+  npx --yes --package=fengari-node-cli fengari Shared/tests/run_tests.lua
+  ```
+
 ## WoW: Forever Client Reality (Probed on `1.60.1 build 70938`, TOC `16001`)
 
 WoW: Forever (codename *Camelot*) runs on the **Mainline 12.1.5 UI architecture** and inherits **Midnight's Secret Values restrictions**. Write Mainline 12.x code (`C_Spell`, `C_SpellBook`, `C_UnitAuras`, `C_Item`, `C_Container`, `C_Map`, `C_Timer`, `Settings`), never Classic Era globals (`GetSpellInfo`, `InterfaceOptions_AddCategory`).
@@ -49,6 +72,9 @@ WoW: Forever (codename *Camelot*) runs on the **Mainline 12.1.5 UI architecture*
 6. **Settings & entry points**: register options with `Settings.RegisterVerticalLayoutCategory`, `Settings.RegisterAddOnSetting`, and `Settings.CreateCheckbox` / `CreateDropdown` / `CreateSlider`; wrap `CreateSettingsButtonInitializer` in `pcall` (its optional parameters shift across builds). Expose a toggle via TOC `AddonCompartmentFunc` + slash command.
 7. **Keep debug telemetry opt-in**: default trace/log flags to `false` and always flush SavedVariables buffers on `PLAYER_LOGOUT`.
 8. **Gate class-specific addons early**: check `select(2, UnitClass("player"))` in `ADDON_LOADED` before allocating frames or registering gameplay events.
+9. **Filter triggered procs & handle cooldown-reset glows**:
+   - **Never match `UNIT_SPELLCAST_SUCCEEDED` by spell name alone**: server-triggered melee, talent, and set-bonus procs emit `UNIT_SPELLCAST_SUCCEEDED` for `"player"` using a separate `spellID` that frequently shares the exact localized name of the player-cast spell (for example, `Seal of Command` buff `20375` vs. melee proc `20424`). Feeding proc casts into buff timers, GCDs, cooldown models, or `learnedCooldowns` causes 30s buffs to appear constantly refreshed and creates false GCD/CD lockouts. Always validate `spellID` against known proc IDs and `C_SpellBook.IsSpellKnown(spellID)` / `IsSpellKnownOrInSpellBook` (see `ns.IsPlayerSpellCast` / `ns.IsSealBuffCast` in `RetPulse/Core.lua`).
+   - **Reset local combat cooldowns on `SPELL_ACTIVATION_OVERLAY_GLOW_SHOW`**: because `C_Spell.GetSpellCooldown` is secret in combat, a cooldown-reset proc that lights up a button will be suppressed by a stale local `cdUntil` timer (and recasting it would corrupt `learnedCooldowns`) unless `SPELL_ACTIVATION_OVERLAY_GLOW_SHOW` clears `cdUntil`/`lastCastAt` for that spell (ignoring same-tick `<= 0.25s` echoes of the player's own cast).
 
 ## Verification Before Finishing
 

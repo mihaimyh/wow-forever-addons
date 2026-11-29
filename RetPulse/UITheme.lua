@@ -55,29 +55,11 @@ T.BACKDROP = {
 	edgeSize = T.BORDER_PX,
 }
 
-function T.SetPixelSize(region, w, h)
-	if PixelUtil and PixelUtil.SetSize then
-		PixelUtil.SetSize(region, w, h)
-	else
-		region:SetSize(w, h)
-	end
-end
+local PUI = ns.PulseUI
 
-function T.SetPixelHeight(region, h)
-	if PixelUtil and PixelUtil.SetHeight then
-		PixelUtil.SetHeight(region, h)
-	else
-		region:SetHeight(h)
-	end
-end
-
-function T.SetPixelWidth(region, w)
-	if PixelUtil and PixelUtil.SetWidth then
-		PixelUtil.SetWidth(region, w)
-	else
-		region:SetWidth(w)
-	end
-end
+T.SetPixelSize = PUI.SetPixelSize
+T.SetPixelHeight = PUI.SetPixelHeight
+T.SetPixelWidth = PUI.SetPixelWidth
 
 function T.ApplyPlateBackdrop(frame)
 	frame:SetBackdrop(T.BACKDROP)
@@ -85,10 +67,5 @@ function T.ApplyPlateBackdrop(frame)
 	frame:SetBackdropBorderColor(T.GOLD_DIM[1], T.GOLD_DIM[2], T.GOLD_DIM[3], T.GOLD_DIM[4])
 end
 
-function T.ColorBorder(frame, rgb, a)
-	frame:SetBackdropBorderColor(rgb[1], rgb[2], rgb[3], a or 0.85)
-end
-
-function T.SetSolid(tex, rgb, a)
-	tex:SetColorTexture(rgb[1], rgb[2], rgb[3], a or 1)
-end
+T.ColorBorder = PUI.ColorBorder
+T.SetSolid = PUI.SetSolid

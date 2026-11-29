@@ -528,6 +528,8 @@ local function CreateEnv(opts)
 
 	local ns = {}
 	local files = {
+		"Libs/PulseCore.lua",
+		"Libs/PulseUI.lua",
 		"Core.lua",
 		"Keybinds.lua",
 		"WeaponEngine.lua",
@@ -5101,6 +5103,82 @@ Test("98. Seal melee procs (e.g. Seal of Command 20424) do not reset seal expiry
 	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j1", 20271) -- Judgement on 10s CD
 	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs1", 678) -- Holy Strike starts 1.5s GCD
 	AssertEq(pq:Evaluate(), "Seal of Command", "During active GCD with no seal, PriorityQueue deterministically previews primary seal")
+end)
+
+Test("99. Rotational proc IDs do not pollute GCD/CD/learnedCooldowns, and GLOW_SHOW resets local CD without corrupting learnedCooldowns", function()
+	local c = CreateEnv({
+		playerLevel = 45,
+		targetType = "Undead",
+		knownSpells = {
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+			["Exorcism"] = 879,
+			["Hammer of Wrath"] = 24275,
+			["Seal of Command"] = 20375,
+		},
+		usableSpells = {
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+			["Exorcism"] = true,
+			["Hammer of Wrath"] = true,
+			["Seal of Command"] = true,
+		},
+	})
+	local origGetSpellInfo = c.env.C_Spell.GetSpellInfo
+	c.env.C_Spell.GetSpellInfo = function(idOrName)
+		if idOrName == 1399901 then return { name = "Holy Strike", spellID = 1399901 } end
+		if idOrName == 1399902 then return { name = "Judgement", spellID = 1399902 } end
+		return origGetSpellInfo(idOrName)
+	end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	local pq = c.ns:GetModule("PriorityQueue")
+	c.SetCombat(true)
+
+	-- 1. Cast Seal of Command and Judgement, then fire proc IDs with rotational spell names
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s1", 20375)
+	c.Advance(2.0)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j1", 20271)
+	c.Advance(4.0) -- Judgement has 6s remaining
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "p1", 1399902) -- Judgement proc ID
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "p2", 1399901) -- Holy Strike proc ID
+
+	AssertEq(pq:GetGcdRemaining(), 0, "Rotational proc IDs must not trigger a fake GCD")
+	AssertEq(pq:GetRemaining("Holy Strike"), 0, "Holy Strike proc ID must not put Holy Strike on CD")
+	local jRem = pq:GetRemaining("Judgement")
+	Assert(jRem and jRem > 5.5 and jRem < 6.5, "Judgement proc ID must not reset Judgement CD (~6s), got " .. tostring(jRem))
+	AssertEq(pq.learned["Judgement"], nil, "Judgement proc ID must not corrupt learnedCooldowns")
+
+	-- 2. Proc cast must not clear facing alert, while real cast does
+	c.Fire("UI_ERROR_MESSAGE", 1, "Target needs to be in front of you.")
+	AssertEq(tracker:IsNotFacing(), true, "Facing alert active")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "p3", 1399901)
+	AssertEq(tracker:IsNotFacing(), true, "Proc ID must not clear facing alert")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs1", 678)
+	AssertEq(tracker:IsNotFacing(), false, "Real Holy Strike cast clears facing alert")
+	c.Advance(2.0)
+
+	-- 3. GLOW_SHOW resets local CD so proc is immediately recommended without corrupting learnedCooldowns
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "e1", 879) -- Exorcism 15s CD
+	c.Advance(4.0)
+	AssertEq(pq:IsReady("Exorcism"), false, "Exorcism is on local CD 4s after cast")
+	c.Fire("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", 879)
+	AssertEq(pq:IsReady("Exorcism"), true, "GLOW_SHOW resets Exorcism local CD")
+	AssertEq(pq:Evaluate(), "Exorcism", "Glowing Exorcism proc is immediately recommended")
+	AssertEq(pq.currentIsProc, true, "Exorcism flagged as PROC!")
+	c.Advance(0.5)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "e2", 879)
+	AssertEq(pq.learned["Exorcism"], nil, "Recasting after GLOW_SHOW reset must not learn a bogus 4.5s cooldown")
+	local eRem = pq:GetRemaining("Exorcism")
+	Assert(eRem and eRem > 14.0, "Exorcism returns to full 15s CD after proc cast, got " .. tostring(eRem))
+
+	-- 4. Same-tick GLOW_SHOW echo (<= 0.25s after own cast) must not wipe fresh cooldown
+	c.Advance(2.0)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "h1", 24275) -- Hammer of Wrath 6s CD
+	c.Advance(0.1)
+	c.Fire("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", 24275)
+	local howRem = pq:GetRemaining("Hammer of Wrath")
+	Assert(howRem and howRem > 5.0, "Same-tick GLOW_SHOW echo must not wipe Hammer of Wrath CD, got " .. tostring(howRem))
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

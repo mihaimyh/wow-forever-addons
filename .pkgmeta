@@ -10,6 +10,11 @@ ignore:
   - AGENTS.md
   - README.md
   - ChatCopy
+  - LevelPulse
+  - GoldPulse
+  - Shared
+  - scripts
+  - dist
   - mcp-server
   - RetPulse/tests
   - RetPulse/SPEC.md

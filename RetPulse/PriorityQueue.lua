@@ -124,6 +124,10 @@ function PriorityQueue:OnLogin()
 		if unit == "player" then self:NoteCast(spellID) end
 	end)
 
+	ns:On("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", function(_, spellID)
+		self:OnProcGlow(spellID)
+	end)
+
 	-- Per-pull reset: intervals never span two fights.
 	ns:On("PLAYER_REGEN_DISABLED", function()
 		self.lastCastAt = {}
@@ -144,9 +148,21 @@ function PriorityQueue:OnLogin()
 	ns:On("TRAIT_NODE_CHANGED", ResetLearned)
 end
 
+function PriorityQueue:OnProcGlow(spellID)
+	local name = ns.GetSpellNameByID(spellID)
+	if not name or not BASE_COOLDOWN[name] then return end
+	-- Ignore a glow refresh on the same tick as our own cast (e.g. execute overlay).
+	local last = self.lastCastAt and self.lastCastAt[name]
+	if last and (GetTime() - last) <= 0.25 then return end
+	if self.cdUntil then self.cdUntil[name] = nil end
+	if self.cdStart then self.cdStart[name] = nil end
+	if self.cdDuration then self.cdDuration[name] = nil end
+	if self.lastCastAt then self.lastCastAt[name] = nil end
+end
+
 function PriorityQueue:NoteCast(spellID)
 	local name = ns.GetSpellNameByID(spellID)
-	if not name then return end
+	if not name or not ns.IsPlayerSpellCast(spellID, name) then return end
 
 	local now = GetTime()
 

@@ -148,7 +148,6 @@ function CombatTracker:OnLogin()
 
 	ns:On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, spellID)
 		if unit == "player" then
-			self.notFacingUntil = nil
 			self:OnSpellCast(spellID)
 		elseif not InCombatLockdown() and type(unit) == "string" and not ns.IsSecret(unit)
 			and (unit:match("^party%d+$") or unit:match("^raid%d+$")) then
@@ -1116,7 +1115,8 @@ end
 
 function CombatTracker:OnSpellCast(spellID)
 	local name = ns.GetSpellNameByID(spellID)
-	if not name then return end
+	if not name or not ns.IsPlayerSpellCast(spellID, name) then return end
+	self.notFacingUntil = nil
 
 	if name == ns.SPELLS.JUDGEMENT and self:GetActiveSeal() == ns.SPELLS.SEAL_CRUSADER then
 		self.judgedCrusader = true

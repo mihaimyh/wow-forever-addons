@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { syncSharedLibs } from "./sync-shared.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -267,6 +268,8 @@ async function main() {
 	const gameVersionStr = interfaceToVersionString(meta.Interface);
 
 	console.log(`==> ${addonName} v${version} | CurseForge Project ${projectId} | WoW ${gameVersionStr}`);
+
+	syncSharedLibs({ repoRoot: REPO_ROOT, addonFilter: addonName, check: false });
 
 	if (!opts.skipTests) {
 		runTests(addonName, addonDir);

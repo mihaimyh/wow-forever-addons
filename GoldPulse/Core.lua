@@ -1,7 +1,7 @@
 local addonName, ns = ...
 
-ns.addonName = addonName
-ns.IsForever = WOW_PROJECT_ID == (WOW_PROJECT_CAMELOT or 18)
+ns.printColor = "c9a227"
+ns.safeEvents = true
 
 local DEFAULTS = {
 	enabled = true,
@@ -34,68 +34,6 @@ local DEFAULTS = {
 
 ns.DEFAULTS = DEFAULTS
 
-local function ApplyDefaults(db, defaults)
-	for k, v in pairs(defaults) do
-		if type(v) == "table" then
-			if type(db[k]) ~= "table" then db[k] = {} end
-			ApplyDefaults(db[k], v)
-		elseif db[k] == nil then
-			db[k] = v
-		end
-	end
-	return db
-end
-
--------------------------------------------------------------------------------
--- Events
--------------------------------------------------------------------------------
-local eventFrame = CreateFrame("Frame")
-local handlers = {}
-
-function ns:On(event, fn)
-	if not handlers[event] then
-		handlers[event] = {}
-		pcall(eventFrame.RegisterEvent, eventFrame, event)
-	end
-	handlers[event][#handlers[event] + 1] = fn
-end
-
-eventFrame:SetScript("OnEvent", function(_, event, ...)
-	local list = handlers[event]
-	if not list then return end
-	for i = 1, #list do
-		local ok, err = pcall(list[i], event, ...)
-		if not ok then
-			ns:Print("|cffff5555" .. event .. "|r", err)
-			ns:RecordError(event, err)
-		end
-	end
-end)
-
--------------------------------------------------------------------------------
--- Modules
--------------------------------------------------------------------------------
-ns.modules = {}
-
-function ns:NewModule(name)
-	local module = { name = name }
-	ns.modules[name] = module
-	table.insert(ns.modules, module)
-	return module
-end
-
-function ns:GetModule(name)
-	return ns.modules[name]
-end
-
-function ns:Print(...)
-	local parts = { "|cffc9a227GoldPulse|r" }
-	for i = 1, select("#", ...) do
-		parts[#parts + 1] = tostring(select(i, ...))
-	end
-	print(table.concat(parts, " "))
-end
-
 function ns:RecordError(where, err)
 	if not ns.db then return end
 	ns.db.lastError = {
@@ -103,13 +41,6 @@ function ns:RecordError(where, err)
 		err = tostring(err),
 		at = date("%Y-%m-%d %H:%M:%S"),
 	}
-end
-
-function ns:IsSecret(value)
-	if value == nil then return false end
-	if issecretvalue and issecretvalue(value) then return true end
-	if issecrettable and issecrettable(value) then return true end
-	return false
 end
 
 function ns:DefaultPosition()
@@ -135,31 +66,15 @@ ns:On("ADDON_LOADED", function(_, loadedName)
 
 	GoldPulseDB = GoldPulseDB or {}
 	GoldPulseDB.schema = GoldPulseDB.schema or DEFAULTS.schema
-	GoldPulseDB = ApplyDefaults(GoldPulseDB, DEFAULTS)
+	GoldPulseDB = ns.ApplyDefaults(GoldPulseDB, DEFAULTS)
 	ns.db = GoldPulseDB
 	ns.db.lastLoad = date("%Y-%m-%d %H:%M:%S")
 
-	for _, module in ipairs(ns.modules) do
-		if module.OnInitialize then
-			local ok, err = pcall(module.OnInitialize, module)
-			if not ok then
-				ns:Print("|cffff5555" .. module.name .. ":OnInitialize|r", err)
-				ns:RecordError(module.name .. ":OnInitialize", err)
-			end
-		end
-	end
+	ns:InitModules("OnInitialize", true)
 end)
 
 ns:On("PLAYER_LOGIN", function()
-	for _, module in ipairs(ns.modules) do
-		if module.OnLogin then
-			local ok, err = pcall(module.OnLogin, module)
-			if not ok then
-				ns:Print("|cffff5555" .. module.name .. ":OnLogin|r", err)
-				ns:RecordError(module.name .. ":OnLogin", err)
-			end
-		end
-	end
+	ns:InitModules("OnLogin", true)
 end)
 
 -------------------------------------------------------------------------------

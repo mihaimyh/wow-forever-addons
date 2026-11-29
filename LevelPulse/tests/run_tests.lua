@@ -326,6 +326,8 @@ local function CreateEnv(opts)
 
 	local ns = {}
 	local files = {
+		"Libs/PulseCore.lua",
+		"Libs/PulseUI.lua",
 		"Core.lua",
 		"UITheme.lua",
 		"Telemetry.lua",
