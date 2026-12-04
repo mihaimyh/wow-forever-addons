@@ -45,6 +45,8 @@ function Config:OnInitialize()
 				if ui then ui:Refresh() end
 				local pr = ns:GetModule("PortraitRing")
 				if pr then pr:Refresh() end
+				local wheel = ns:GetModule("CCWheel")
+				if wheel then wheel:RefreshConfig() end
 			end)
 
 		self:AddCheckbox(category, "RetPulse_Locked", "locked",
@@ -121,18 +123,24 @@ function Config:OnInitialize()
 			"Class-colored portrait rings", "Encircle your portrait and player target portraits with their class color (Masque-compatible).", function()
 				local pr = ns:GetModule("PortraitRing")
 				if pr then pr:Refresh() end
+				local wheel = ns:GetModule("CCWheel")
+				if wheel then wheel:RefreshConfig() end
 			end)
 
 		self:AddCheckbox(category, "RetPulse_PortraitRingGlow", "portraitRingGlow",
 			"Portrait ring glow", "Add a subtle class-colored glow around the portrait ring.", function()
 				local pr = ns:GetModule("PortraitRing")
 				if pr then pr:Refresh() end
+				local wheel = ns:GetModule("CCWheel")
+				if wheel then wheel:RefreshConfig() end
 			end)
 
 		self:AddCheckbox(category, "RetPulse_TooltipClassBorder", "tooltipClassBorder",
 			"Class-colored tooltip border", "Tint the mouseover GameTooltip border with the hovered player's class color.", function()
 				local pr = ns:GetModule("PortraitRing")
 				if pr then pr:Refresh() end
+				local wheel = ns:GetModule("CCWheel")
+				if wheel then wheel:RefreshConfig() end
 			end)
 
 		self:AddCheckbox(category, "RetPulse_Sound", "sound",
@@ -288,6 +296,15 @@ function Config:OnInitialize()
 
 		self:AddCheckbox(pvpCat, "RetPulse_PvpAntiStealth", "pvpAntiStealth",
 			"Anti-stealth reflex (Consecration on Vanish)", "Briefly prompts Consecration if a Rogue or Druid vanishes right out of melee combat.")
+
+		-----------------------------------------------------------------------
+		-- Subcategory 1c: CC & Support Wheel
+		-----------------------------------------------------------------------
+		local wheelCat, wheelLayout = MakeSubcategory("CC & Support Wheel")
+		local wheel = ns:GetModule("CCWheel")
+		if wheel and wheel.RegisterSettings then
+			wheel:RegisterSettings(wheelCat, wheelLayout, self.settings)
+		end
 
 		-----------------------------------------------------------------------
 		-- Subcategory 2: Buffs & Talents

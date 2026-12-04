@@ -28,6 +28,8 @@ Reusable WoW: Forever (`16001`) helpers live in **`Shared/`** and are embedded i
   - **Pixels & color**: `SetPixelSize`, `SetPixelWidth`, `SetPixelHeight`, `SetSolid`, `ColorBorder`, `ClassColoredName(unit, name)`.
   - **Zero-taint & integrations**: `SyncSecureAnchor(btn, targetRegion, parentFrame)` (anchors a `UIParent`-parented `SecureActionButtonTemplate` out of combat), `GetMasque()`.
   - **Native Settings API**: `AddSectionHeader`, `AddCheckbox`, `AddSlider`, `AddDropdown`, `AddActionButton`, `SyncSetting`.
+- **`Shared/PulseWheel.lua`** (attaches to `ns.PulseWheel`):
+  - **Class-agnostic dual mouseover radial wheel**: `PulseWheel.CREATURE_TYPES`, `PulseWheel.IsUnitMatchingCreatureTypes(unit, allowedTypeIDs, allowPlayers)`, and `PulseWheel.Attach(mod, config)` providing a combat-safe cursor radial wheel (`SecureHandlerStateTemplate` + `SecureActionButtonTemplate`), strict mouseover `@focus`/`@target` locking with auto-clear, Masque skinning with zero-taint `SetScale` hover zoom, cooldown/range/OOM/creature-type states, OOC OOR guard + configurable `autoClose`, slash handler, and `mod:RegisterSettings(...)`.
 - **Adopting in a new addon**:
   1. Add `Libs\PulseCore.lua` (and `Libs\PulseUI.lua` if needed) at the top of `<Addon>/<Addon>.toc` before `Core.lua`.
   2. Run `node scripts/sync-shared.mjs` to copy the files into `<Addon>/Libs/`.

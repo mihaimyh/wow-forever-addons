@@ -56,6 +56,8 @@ ns.SPELL_FALLBACKS = {
 	BLOOD_FURY               = "Blood Fury",
 	BERSERKING               = "Berserking",
 	REPENTANCE               = "Repentance",
+	TURN_UNDEAD              = "Turn Undead",
+	LAY_ON_HANDS             = "Lay on Hands",
 	WILL_OF_FORSAKEN         = "Will of the Forsaken",
 	DIVINE_SHIELD            = "Divine Shield",
 	DIVINE_PROTECTION        = "Divine Protection",
@@ -109,6 +111,8 @@ ns.SPELL_IDS = {
 	BLOOD_FURY                 = 20572,
 	BERSERKING                 = { 20554, 26297 },
 	REPENTANCE                 = 20066,
+	TURN_UNDEAD                = { 2878, 5627, 10326 },
+	LAY_ON_HANDS               = { 633, 2800, 10310 },
 	WILL_OF_FORSAKEN           = 7744,
 	DIVINE_SHIELD              = 642,
 	DIVINE_PROTECTION          = { 498, 5573 },
@@ -283,19 +287,25 @@ function ns.ResolveSpells()
 	end
 	ns.PVP_TRINKET_SPELL_NAMES = trinketNames
 
-	local exoTypes = { ["Undead"] = true, ["Demon"] = true }
-	if C_CreatureInfo and C_CreatureInfo.GetCreatureTypeInfo then
-		for _, typeID in ipairs({ 3, 6 }) do
-			local okT, info = pcall(C_CreatureInfo.GetCreatureTypeInfo, typeID)
-			if okT and type(info) == "table" and not ns.IsSecret(info) then
-				local okN, nm = pcall(function() return info.name end)
-				if okN and ns.IsReadable(nm) and type(nm) == "string" and nm ~= "" then
-					exoTypes[nm] = true
+	local function ResolveCreatureTypes(defaults, typeIDs)
+		local map = {}
+		for k, v in pairs(defaults) do map[k] = v end
+		if C_CreatureInfo and C_CreatureInfo.GetCreatureTypeInfo then
+			for _, typeID in ipairs(typeIDs) do
+				local okT, info = pcall(C_CreatureInfo.GetCreatureTypeInfo, typeID)
+				if okT and type(info) == "table" and not ns.IsSecret(info) then
+					local okN, nm = pcall(function() return info.name end)
+					if okN and ns.IsReadable(nm) and type(nm) == "string" and nm ~= "" then
+						map[nm] = true
+					end
 				end
 			end
 		end
+		return map
 	end
-	ns.EXORCISM_CREATURE_TYPES = exoTypes
+	ns.EXORCISM_CREATURE_TYPES = ResolveCreatureTypes({ ["Undead"] = true, ["Demon"] = true }, { 3, 6 })
+	ns.UNDEAD_CREATURE_TYPES = ResolveCreatureTypes({ ["Undead"] = true }, { 6 })
+	ns.HUMANOID_CREATURE_TYPES = ResolveCreatureTypes({ ["Humanoid"] = true }, { 7 })
 
 	ns.SEAL_PREFIX = ComputeSharedSpacePrefix(S.SEAL_RIGHT, S.SEAL_COMMAND)
 end
@@ -365,14 +375,26 @@ function ns.IsAuraName(name)
 	return name:find(" Aura$") ~= nil
 end
 
-function ns.IsUndeadOrDemonCreatureType(creatureName, creatureTypeID)
+local function MatchCreatureType(creatureName, creatureTypeID, targetID, targetID2, typeTable)
 	if ns.IsReadable(creatureTypeID) and type(creatureTypeID) == "number" then
-		return creatureTypeID == 3 or creatureTypeID == 6
+		return creatureTypeID == targetID or (targetID2 ~= nil and creatureTypeID == targetID2)
 	end
 	if ns.IsReadable(creatureName) and type(creatureName) == "string" and creatureName ~= "" then
-		return (ns.EXORCISM_CREATURE_TYPES and ns.EXORCISM_CREATURE_TYPES[creatureName] == true) or false
+		return (typeTable and typeTable[creatureName] == true) or false
 	end
 	return nil
+end
+
+function ns.IsUndeadOrDemonCreatureType(creatureName, creatureTypeID)
+	return MatchCreatureType(creatureName, creatureTypeID, 3, 6, ns.EXORCISM_CREATURE_TYPES)
+end
+
+function ns.IsUndeadCreatureType(creatureName, creatureTypeID)
+	return MatchCreatureType(creatureName, creatureTypeID, 6, nil, ns.UNDEAD_CREATURE_TYPES)
+end
+
+function ns.IsHumanoidCreatureType(creatureName, creatureTypeID)
+	return MatchCreatureType(creatureName, creatureTypeID, 7, nil, ns.HUMANOID_CREATURE_TYPES)
 end
 
 function ns.FormatShortSealName(sealName)
@@ -448,6 +470,22 @@ local DEFAULTS = {
 	portraitRings = true,       -- class-colored rings around player & player-target portraits
 	portraitRingGlow = true,    -- subtle class-colored glow around portrait rings
 	tooltipClassBorder = true,  -- class-colored mouseover tooltip border on players
+	ccWheelEnabled = true,      -- mouseover radial CC & Support wheel
+	ccWheelMode = "focus",      -- "focus" | "target"
+	ccWheelClearFocus = true,   -- /clearfocus after cast or cancel in focus mode
+	ccWheelAutoClose = true,    -- auto-close wheel on petal click in combat (off = stay open until right-click/center/keybind)
+	ccWheelScale = 1.0,         -- wheel scale (0.6 - 1.8)
+	ccWheelSpellHoJ = true,
+	ccWheelSpellRepentance = true,
+	ccWheelSpellTurnUndead = true,
+	ccWheelSpellJudgement = true,
+	ccWheelSpellHoW = true,
+	ccWheelSpellExorcism = true,
+	ccWheelSpellBoP = true,
+	ccWheelSpellFreedom = true,
+	ccWheelSpellSacrifice = true,
+	ccWheelSpellCleanse = true,
+	ccWheelSpellLayOnHands = true,
 	position = { point = "BOTTOM", relativePoint = "BOTTOM", x = 0, y = 220 },
 	manual = {
 		sealA = "SEAL_COMMAND",
@@ -502,6 +540,10 @@ function ns:NotifySetting(variable, value)
 	local pr = ns:GetModule("PortraitRing")
 	if pr and pr.Refresh then
 		pr:Refresh()
+	end
+	local wheel = ns:GetModule("CCWheel")
+	if wheel and wheel.RefreshConfig then
+		wheel:RefreshConfig()
 	end
 end
 
@@ -747,6 +789,14 @@ function ns:HandleSlash(msg)
 		ns:NotifySetting("portraitRings", ns.db.portraitRings)
 		ns:Print("portrait rings:", ns.db.portraitRings and "on" or "off")
 		return
+	elseif cmd == "wheel" or cmd == "ccwheel" then
+		local wheel = ns:GetModule("CCWheel")
+		if wheel and wheel.HandleSlash then
+			wheel:HandleSlash(rest)
+		else
+			ns:Print("CCWheel module is not loaded.")
+		end
+		return
 	elseif cmd == "brackets" then
 		rest = (rest or ""):lower()
 		if rest == "video" or rest == "icy" then
@@ -792,7 +842,7 @@ function ns:HandleSlash(msg)
 		return
 	end
 
-	ns:Print("commands: config | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | rings | sound | scale | reset | debug | buffdebug")
+	ns:Print("commands: config | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | rings | wheel | sound | scale | reset | debug | buffdebug")
 end
 
 SLASH_RETPULSE1 = "/retpulse"

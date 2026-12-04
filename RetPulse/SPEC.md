@@ -77,9 +77,14 @@ constraints discovered by probing the game.
 16. **Deliberate extras** (approved later, not in the first PRD): addon
     compartment button, `/rp` alias, manual seal pair override, `/retpulse
     twist` for twisting below level 40, `/retpulse uw` manual talent override,
-    cooldown learning from observed cast intervals, Two-bracket checkbox mirror.
+    cooldown learning from observed cast intervals, Two-bracket checkbox mirror,
+    Dual Mouseover CC & Support Wheel (shared engine in `Libs\PulseWheel.lua` /
+    `ns.PulseWheel` with `CCWheel.lua` Paladin adapter + `Bindings.xml` via
+    `CLICK RetPulseCCWheelTrigger:LeftButton` with Focus/Target locking,
+    auto-clear focus, learned-spell filtering, live cooldown/range/mana visuals,
+    and Settings subcategory).
 
 ## Out of scope
 
-- Automation, macros, secure-frame keybinds, chat/party messages, damage meters.
+- Rotation automation, chat/party messages, damage meters.
 - Anything that needs a secret value for a decision.

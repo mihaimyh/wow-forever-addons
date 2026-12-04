@@ -1,0 +1,3 @@
+<Bindings>
+    <Binding name="CLICK RetPulseCCWheelTrigger:LeftButton" header="RETPULSE" category="RetPulse" />
+</Bindings>

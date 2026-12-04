@@ -102,6 +102,11 @@ local function CreateEnv(opts)
 	spellById[59752] = "Every Man for Himself"
 	spellById[31884] = "Avenging Wrath"
 	spellById[20164] = "Seal of Justice"
+	spellById[2878] = "Turn Undead"
+	spellById[633] = "Lay on Hands"
+	spellById[1152] = "Purify"
+	spellById[4987] = "Cleanse"
+	spellById[6940] = "Blessing of Sacrifice"
 	if opts.spellById then
 		for id, nm in pairs(opts.spellById) do
 			spellById[id] = nm
@@ -147,6 +152,8 @@ local function CreateEnv(opts)
 		function r:SetWordWrap() end
 		function r:SetShadowOffset() end
 		function r:SetShadowColor() end
+		function r:SetDrawLayer(layer, sub) self._drawLayer = { layer, sub } end
+		function r:AddMaskTexture(mask) self._mask = mask end
 		return r
 	end
 
@@ -199,8 +206,25 @@ local function CreateEnv(opts)
 		function f:GetAttribute(k) return self._attrs and self._attrs[k] end
 		function f:SetParent(p) self._parent = p end
 		function f:GetParent() return self._parent end
+		function f:SetNormalTexture(tex)
+			self._normalTex = self._normalTex or MakeRegion()
+			self._normalTex:SetTexture(tex)
+		end
+		function f:GetNormalTexture() return self._normalTex end
 		function f:GetFrameStrata() return self._strata or "MEDIUM" end
 		function f:SetFrameStrata(s) self._strata = s end
+		function f:GetEffectiveScale() return self._scale or 1 end
+		function f:CreateMaskTexture() return MakeRegion() end
+		function f:SetFrameRef(k, v)
+			self._frameRefs = self._frameRefs or {}
+			self._frameRefs[k] = v
+		end
+		function f:WrapScript(target, script, pre, post)
+			self._wrappedScripts = self._wrappedScripts or {}
+			self._wrappedScripts[#self._wrappedScripts + 1] = {
+				target = target, script = script, pre = pre, post = post,
+			}
+		end
 		function f:GetChildren() return table.unpack(self._children) end
 		registeredFrames[#registeredFrames + 1] = f
 		return f
@@ -240,6 +264,9 @@ local function CreateEnv(opts)
 		return f
 	end
 	function env.PlaySound() end
+	function env.SetPortraitTexture(tex, unit)
+		if tex then tex._portraitUnit = unit end
+	end
 	local targetClass = opts.targetClass
 	local targetIsPlayer = opts.targetIsPlayer == true
 	function env.UnitClass(u)
@@ -425,6 +452,18 @@ local function CreateEnv(opts)
 		return entry.type, entry.id
 	end
 	function env.GetBindingKey(cmd) return bindings[cmd] end
+	function env.GetCurrentBindingSet() return 1 end
+	function env.SaveBindings() end
+	function env.SetBinding(key, cmd)
+		if not key or key == "" then return false end
+		for k, v in pairs(bindings) do
+			if v == key then bindings[k] = nil end
+		end
+		if cmd then
+			bindings[cmd] = key
+		end
+		return true
+	end
 	function env.print() end
 
 	env.C_Spell = {
@@ -550,6 +589,7 @@ local function CreateEnv(opts)
 	local files = {
 		"Libs/PulseCore.lua",
 		"Libs/PulseUI.lua",
+		"Libs/PulseWheel.lua",
 		"Core.lua",
 		"Keybinds.lua",
 		"WeaponEngine.lua",
@@ -563,6 +603,7 @@ local function CreateEnv(opts)
 		"FX.lua",
 		"UI.lua",
 		"PortraitRing.lua",
+		"CCWheel.lua",
 		"Config.lua",
 	}
 
@@ -5852,6 +5893,542 @@ Test("104. Russian (ruRU) PvP Engine, Talent Advisor IDs, and Schema 7 SavedVari
 	Assert(talents.activeOverlays["Unsealed Wrath"] ~= nil, "Russian Unsealed Wrath must match by Forever ID")
 	AssertEq(talents.activeOverlays["Unsealed Wrath"].badgeText:GetText(), "RP 0/1", "Planned UW must show RP 0/1")
 	Assert(talents.activeOverlays["Champion of the Light"] ~= nil, "Russian Champion of the Light must match by Forever ID")
+end)
+
+Test("105. CCWheel: Paladin-only gating & zero-friendly-spell startup safety", function()
+	local warriorCtrl = CreateEnv({ playerClass = "WARRIOR" })
+	local wWheel = warriorCtrl.ns:GetModule("CCWheel")
+	AssertEq(wWheel.built, nil, "Non-Paladin must not build CCWheel secure frames")
+
+	local palaCtrl = CreateEnv({
+		knownSpells = {
+			["Judgement"] = 20271,
+			["Hammer of Justice"] = 853,
+		},
+	})
+	local pWheel = palaCtrl.ns:GetModule("CCWheel")
+	AssertEq(pWheel.built, true, "Paladin must build CCWheel frames")
+	AssertEq(pWheel.controller:GetAttribute("enabled"), true, "Controller enabled by default")
+	AssertEq(pWheel.controller:GetAttribute("hasHostileSlots"), true, "Hostile wheel has slots")
+	AssertEq(pWheel.controller:GetAttribute("hasFriendlySlots"), false, "Friendly wheel safely reports 0 slots when unlearned")
+	Assert(pWheel.trigger ~= nil and pWheel.trigger._wrappedScripts == nil, "Trigger exists as secure button")
+	AssertEq(#pWheel.controller._wrappedScripts, 1, "Controller wraps trigger OnClick")
+	AssertEq(pWheel.controller._wrappedScripts[1].target, pWheel.trigger, "Wrapped target is RetPulseCCWheelTrigger")
+end)
+
+Test("106. CCWheel: learned spell filtering & Cleanse -> Purify fallback", function()
+	local c = CreateEnv({
+		knownSpells = {
+			["Hammer of Justice"] = 853,
+			["Judgement"] = 20271,
+			["Blessing of Protection"] = 1022,
+			["Blessing of Freedom"] = 1044,
+			["Purify"] = 1152,
+			["Lay on Hands"] = 633,
+		},
+	})
+	local wheel = c.ns:GetModule("CCWheel")
+	local hostile = wheel:ResolveActiveSpells("hostile")
+	AssertEq(#hostile, 2, "Only learned hostile CC/tactical spells appear")
+	AssertEq(hostile[1].spell, "Hammer of Justice", "First hostile spell is HoJ")
+	AssertEq(hostile[2].spell, "Judgement", "Second hostile spell is Judgement")
+
+	local friendly = wheel:ResolveActiveSpells("friendly")
+	AssertEq(#friendly, 4, "Friendly wheel includes Purify fallback when Cleanse is unlearned")
+	AssertEq(friendly[3].spell, "Purify", "Purify fills Cleanse slot at low level")
+
+	-- Learn Cleanse -> replaces Purify
+	c.env.C_Spell.GetSpellIDForSpellIdentifier = function(name)
+		local map = {
+			["Hammer of Justice"] = 853,
+			["Judgement"] = 20271,
+			["Blessing of Protection"] = 1022,
+			["Blessing of Freedom"] = 1044,
+			["Cleanse"] = 4987,
+			["Purify"] = 1152,
+			["Lay on Hands"] = 633,
+		}
+		return map[name]
+	end
+	c.env.C_SpellBook.IsSpellKnown = function(id)
+		return id == 853 or id == 20271 or id == 1022 or id == 1044 or id == 4987 or id == 633
+	end
+	wheel:RefreshConfig()
+	local friendlyUpgraded = wheel:ResolveActiveSpells("friendly")
+	AssertEq(#friendlyUpgraded, 4, "Friendly count remains 4 with Cleanse")
+	AssertEq(friendlyUpgraded[3].spell, "Cleanse", "Cleanse replaces Purify once learned")
+end)
+
+Test("107. CCWheel: focus/clearfocus vs target mode macro generation", function()
+	local c = CreateEnv({
+		knownSpells = {
+			["Hammer of Justice"] = 853,
+			["Repentance"] = 20066,
+			["Blessing of Protection"] = 1022,
+		},
+	})
+	local wheel = c.ns:GetModule("CCWheel")
+
+	-- Default: focus + auto-clearfocus
+	AssertEq(wheel.trigger:GetAttribute("macrotext1"),
+		"/focus [@mouseover,harm,nodead][@mouseover,help,nodead]",
+		"Trigger sets @focus on mouseover")
+	AssertEq(wheel.trigger:GetAttribute("macrotext-clear"), "/clearfocus",
+		"Trigger clear action clears focus")
+
+	local hSlot1 = wheel.hostileWheel.slots[1].button
+	AssertEq(hSlot1:GetAttribute("macrotext1"),
+		"/cast [@focus,harm,nodead] Hammer of Justice\n/clearfocus",
+		"Hostile petal casts on @focus harm,nodead and clears focus")
+	AssertEq(hSlot1:GetAttribute("macrotext2"), "/clearfocus",
+		"Right-click on petal cancels and clears focus")
+	AssertEq(wheel.hostileWheel.centerBtn:GetAttribute("macrotext1"), "/clearfocus",
+		"Center button click cancels and clears focus")
+	AssertEq(wheel.hostileWheel.closeBtn:GetAttribute("macrotext2"), "/clearfocus",
+		"Panel right-click cancels and clears focus")
+
+	local fSlot1 = wheel.friendlyWheel.slots[1].button
+	AssertEq(fSlot1:GetAttribute("macrotext1"),
+		"/cast [@focus,help,nodead] Blessing of Protection\n/clearfocus",
+		"Friendly petal casts on @focus help,nodead and clears focus")
+
+	-- Disable auto-clear focus
+	c.ns.db.ccWheelClearFocus = false
+	wheel:RefreshConfig()
+	AssertEq(hSlot1:GetAttribute("macrotext1"),
+		"/cast [@focus,harm,nodead] Hammer of Justice",
+		"Disabling clearfocus omits /clearfocus from petal macro")
+	AssertEq(wheel.trigger:GetAttribute("macrotext-clear"), nil,
+		"Disabling clearfocus clears trigger clear macro")
+	AssertEq(wheel.controller:GetAttribute("clearOnClose"), false,
+		"Controller clearOnClose reflects setting")
+
+	-- Switch to target mode
+	c.ns.db.ccWheelMode = "target"
+	wheel:RefreshConfig()
+	AssertEq(wheel.trigger:GetAttribute("macrotext1"),
+		"/target [@mouseover,harm,nodead][@mouseover,help,nodead]",
+		"Target mode trigger switches target to mouseover")
+	AssertEq(hSlot1:GetAttribute("macrotext1"),
+		"/cast [@target,harm,nodead] Hammer of Justice",
+		"Target mode petal casts on @target")
+	AssertEq(fSlot1:GetAttribute("macrotext1"),
+		"/cast [@target,help,nodead] Blessing of Protection",
+		"Target mode friendly petal casts on @target")
+	AssertEq(wheel.controller:GetAttribute("unitMode"), "target",
+		"Controller unitMode updates to target")
+end)
+
+Test("108. CCWheel: spell toggles hide unused slots and update radial layout", function()
+	local c = CreateEnv({
+		knownSpells = {
+			["Hammer of Justice"] = 853,
+			["Repentance"] = 20066,
+			["Judgement"] = 20271,
+		},
+	})
+	local wheel = c.ns:GetModule("CCWheel")
+	AssertEq(wheel.hostileWheel.slots[1].active, true, "Slot 1 active")
+	AssertEq(wheel.hostileWheel.slots[2].active, true, "Slot 2 active")
+	AssertEq(wheel.hostileWheel.slots[3].active, true, "Slot 3 active")
+	AssertEq(wheel.hostileWheel.slots[4].active, false, "Slot 4 inactive")
+
+	c.ns.db.ccWheelSpellRepentance = false
+	wheel:RefreshConfig()
+	AssertEq(wheel.hostileWheel.slots[1].spell, "Hammer of Justice", "Slot 1 HoJ")
+	AssertEq(wheel.hostileWheel.slots[2].spell, "Judgement", "Slot 2 shifts to Judgement")
+	AssertEq(wheel.hostileWheel.slots[3].active, false, "Slot 3 deactivated")
+	AssertEq(wheel.hostileWheel.slots[3].button:GetAttribute("macrotext1"), nil, "Unused slot clears macrotext1")
+
+	-- Two active petals sit at 12 o'clock (y = +58) and 6 o'clock (y = -58)
+	local p1 = { wheel.hostileWheel.slots[1].button:GetPoint(1) }
+	local p2 = { wheel.hostileWheel.slots[2].button:GetPoint(1) }
+	Assert(math.abs(p1[4]) < 0.01 and p1[5] > 57, "First of 2 petals at 12 o'clock")
+	Assert(math.abs(p2[4]) < 0.01 and p2[5] < -57, "Second of 2 petals at 6 o'clock")
+
+	-- Disable remaining hostile spells -> controller marks hasHostileSlots = false
+	c.ns.db.ccWheelSpellHoJ = false
+	c.ns.db.ccWheelSpellJudgement = false
+	wheel:RefreshConfig()
+	AssertEq(wheel.controller:GetAttribute("hasHostileSlots"), false, "All hostile disabled sets hasHostileSlots=false")
+end)
+
+Test("109. CCWheel: combat lockdown defers rebuild until PLAYER_REGEN_ENABLED", function()
+	local c = CreateEnv({
+		knownSpells = {
+			["Hammer of Justice"] = 853,
+			["Repentance"] = 20066,
+		},
+	})
+	local wheel = c.ns:GetModule("CCWheel")
+	c.SetCombat(true)
+	c.ns.db.ccWheelMode = "target"
+	wheel:RefreshConfig()
+
+	AssertEq(wheel.pendingRebuild, true, "Rebuild deferred during combat")
+	AssertEq(wheel.controller:GetAttribute("unitMode"), "focus", "Protected attribute untouched in combat")
+
+	c.SetCombat(false)
+	AssertEq(wheel.pendingRebuild, false, "Pending rebuild cleared after combat")
+	AssertEq(wheel.controller:GetAttribute("unitMode"), "target", "Protected attribute updated after combat")
+end)
+
+Test("110. CCWheel: cooldown swipe, OOR red tint, OOM blue tint, hover zoom & secret name safety", function()
+	local hojDur = { __dur = true }
+	local c = CreateEnv({
+		knownSpells = {
+			["Hammer of Justice"] = 853,
+			["Judgement"] = 20271,
+		},
+		cooldownDurations = {
+			["Hammer of Justice"] = hojDur,
+		},
+	})
+	c.env.C_Spell.IsSpellInRange = function(spell, unit)
+		if spell == "Hammer of Justice" and unit == "focus" then return false end
+		return true
+	end
+	c.env.C_Spell.IsSpellUsable = function(spell)
+		if spell == "Judgement" then return false, true end
+		return true, false
+	end
+	c.env.UnitName = function(u)
+		if u == "focus" then
+			return setmetatable({ __secret = true }, { __tostring = function() error("secret") end })
+		end
+		return "Mob"
+	end
+
+	local wheel = c.ns:GetModule("CCWheel")
+	local hw = wheel.hostileWheel
+	hw:Show()
+	local onShow = hw:GetScript("OnShow")
+	onShow(hw)
+
+	AssertEq(hw.unitLabel:GetText(), "Hostile", "Secret unit name falls back cleanly to Hostile")
+	AssertEq(hw.slots[1].cooldown._cdDurObj, hojDur, "HoJ cooldown uses secret-safe duration object")
+	AssertEq(hw.slots[1].icon._vc[1], c.ns.UITheme.OOR[1], "OOR spell gets red vertex tint")
+	AssertEq(hw.slots[2].icon._vc[3], c.ns.UITheme.OOM[3], "OOM spell gets blue vertex tint")
+
+	-- Hover zoom scales artwork visual without changing protected button size
+	local btn1 = hw.slots[1].button
+	local origW, origH = btn1:GetSize()
+	AssertEq(btn1:GetAttribute("oocBlocked"), true, "OOR HoJ sets oocBlocked out of combat")
+	AssertEq(hw.slots[2].button:GetAttribute("oocBlocked"), false, "In-range Judgement is not oocBlocked")
+	btn1:GetScript("OnEnter")(btn1)
+	AssertEq(hw.hoverLabel:GetText(), "Hammer of Justice (Out of range)", "OOR hover displays Out of range caption")
+	Assert(hw.slots[1].desiredScale > 1.0, "Hover sets desired artwork scale > 1.0")
+	hw:GetScript("OnUpdate")(hw, 0.2)
+	local newBtnW, newBtnH = btn1:GetSize()
+	AssertEq(newBtnW, origW, "Protected button width untouched on hover")
+	AssertEq(newBtnH, origH, "Protected button height untouched on hover")
+	AssertEq(hw.slots[1].visual:GetParent(), hw.slots[1].holder, "Visual sits under non-protected holder")
+	Assert(hw.slots[1].visual:GetScale() > 1.0, "Non-protected artwork visual scales up on hover")
+
+	btn1:GetScript("OnLeave")(btn1)
+	AssertEq(hw.slots[1].desiredScale, 1.0, "Leave restores desired artwork scale to 1.0")
+end)
+
+Test("111. CCWheel: slash commands, scale clamping, and optional Masque group", function()
+	local registered = {}
+	local c = CreateEnv({
+		knownSpells = {
+			["Hammer of Justice"] = 853,
+		},
+		bindings = {
+			["CLICK RetPulseCCWheelTrigger:LeftButton"] = "BUTTON3",
+		},
+		masqueProvider = {
+			Group = function(_, addon, groupName)
+				local g = { addon = addon, name = groupName, buttons = {}, db = { Disabled = false } }
+				function g:AddButton(btn, regions)
+					self.buttons[#self.buttons + 1] = { btn = btn, regions = regions }
+				end
+				function g:RegisterCallback(cb)
+					self.cb = cb
+				end
+				registered[groupName] = g
+				return g
+			end,
+		},
+	})
+	local wheel = c.ns:GetModule("CCWheel")
+	Assert(registered["CC Wheel"] ~= nil, "Masque CC Wheel group registered")
+	AssertEq(#registered["CC Wheel"].buttons, 12, "All 12 pooled petal visuals registered with Masque")
+	AssertEq(registered["CC Wheel"].buttons[1].regions.Normal, nil, "Masque Normal skinning is not suppressed")
+	Assert(registered["CC Wheel"].buttons[1].btn:GetNormalTexture() ~= nil, "Registered visual button provides NormalTexture for Masque")
+	AssertEq(wheel.hostileWheel.slots[1].border:GetAlpha(), 0, "Fallback border hidden while Masque is active")
+	registered["CC Wheel"].db.Disabled = true
+	registered["CC Wheel"].cb()
+	AssertEq(wheel.hostileWheel.slots[1].border:GetAlpha(), 1, "Fallback border restored when Masque group is disabled")
+	AssertEq(wheel:GetBoundKeyLabel(), "BUTTON3", "Reads bound key via GetBindingKey")
+
+	c.ns:HandleSlash("wheel off")
+	AssertEq(c.ns.db.ccWheelEnabled, false, "/rp wheel off disables wheel")
+	AssertEq(wheel.controller:GetAttribute("enabled"), false, "Controller disabled after /rp wheel off")
+
+	c.ns:HandleSlash("wheel on")
+	AssertEq(c.ns.db.ccWheelEnabled, true, "/rp wheel on re-enables wheel")
+
+	c.ns:HandleSlash("wheel scale 5.0")
+	AssertEq(c.ns.db.ccWheelScale, 1.8, "/rp wheel scale clamps to max 1.8")
+	AssertEq(wheel.hostileWheel:GetScale(), 1.8, "Wheel scale applies to frame")
+
+	c.ns:HandleSlash("wheel bind BUTTON4")
+	AssertEq(wheel:GetBoundKeyLabel(), "BUTTON4", "/rp wheel bind BUTTON4 updates keybind")
+
+	c.ns:HandleSlash("wheel unbind")
+	AssertEq(wheel:GetBoundKeyLabel(), nil, "/rp wheel unbind clears keybind")
+end)
+
+Test("112. CCWheel: Russian (ruRU) localized Turn Undead & Lay on Hands macros", function()
+	local c = CreateEnv({
+		locale = "ruRU",
+		knownSpells = {
+			["Изгнание нежити"] = 2878,
+			["Возложение рук"] = 633,
+		},
+		spellById = {
+			[2878] = "Изгнание нежити",
+			[633] = "Возложение рук",
+		},
+	})
+	local wheel = c.ns:GetModule("CCWheel")
+	AssertEq(wheel.hostileWheel.slots[1].spell, "Изгнание нежити", "Russian Turn Undead resolved")
+	AssertEq(wheel.hostileWheel.slots[1].button:GetAttribute("macrotext1"),
+		"/cast [@focus,harm,nodead] Изгнание нежити\n/clearfocus",
+		"Russian Turn Undead macrotext uses localized name")
+	AssertEq(wheel.friendlyWheel.slots[1].spell, "Возложение рук", "Russian Lay on Hands resolved")
+	AssertEq(wheel.friendlyWheel.slots[1].button:GetAttribute("macrotext1"),
+		"/cast [@focus,help,nodead] Возложение рук\n/clearfocus",
+		"Russian Lay on Hands macrotext uses localized name")
+end)
+
+Test("113. CCWheel: target creature-type compatibility dims restricted spells & disables hover zoom", function()
+	local c = CreateEnv({
+		knownSpells = {
+			["Hammer of Justice"] = 853,
+			["Repentance"] = 20066,
+			["Turn Undead"] = 2878,
+			["Exorcism"] = 879,
+		},
+	})
+	local curType, curTypeID, curIsPlayer = "Beast", 1, false
+	c.env.UnitIsPlayer = function(u)
+		if u == "focus" then return curIsPlayer end
+		return u == "player"
+	end
+	c.env.UnitCreatureType = function(u)
+		if u == "focus" then return curType, curTypeID end
+		return "Humanoid", 7
+	end
+	c.env.C_Spell.IsSpellInRange = function() return true end
+
+	local wheel = c.ns:GetModule("CCWheel")
+	local hw = wheel.hostileWheel
+	local hojSlot, repSlot, turnSlot, exoSlot = hw.slots[1], hw.slots[2], hw.slots[3], hw.slots[4]
+
+	-- 1. Beast: HoJ ok; Repentance (Humanoid only), Turn Undead (Undead only), Exorcism (Undead/Demon) dimmed
+	hw:Show()
+	hw:GetScript("OnShow")(hw)
+	AssertEq(hojSlot.incompatibleReason, nil, "Beast: HoJ compatible")
+	AssertEq(hojSlot.visual:GetAlpha(), 1.0, "Beast: HoJ full alpha")
+	AssertEq(repSlot.incompatibleReason, "Humanoid only", "Beast: Repentance incompatible")
+	AssertEq(turnSlot.incompatibleReason, "Undead only", "Beast: Turn Undead incompatible")
+	AssertEq(exoSlot.incompatibleReason, "Undead / Demon only", "Beast: Exorcism incompatible")
+	Assert(turnSlot.visual:GetAlpha() < 0.5, "Beast: Turn Undead visual dimmed")
+
+	-- Incompatible petal does not zoom and displays reason on hover
+	turnSlot.button:GetScript("OnEnter")(turnSlot.button)
+	AssertEq(turnSlot.desiredScale, 1.0, "Incompatible spell does not zoom on hover")
+	AssertEq(hw.hoverLabel:GetText(), "Turn Undead (Undead only)", "Incompatible hover caption explains restriction")
+
+	-- 2. Undead (DB2 typeID 6): Turn Undead & Exorcism enabled, Repentance dimmed
+	curType, curTypeID, curIsPlayer = "Undead", 6, false
+	AssertEq(c.ns.IsUndeadCreatureType("Undead", 6), true, "Core helper treats typeID 6 as Undead")
+	AssertEq(c.ns.IsUndeadCreatureType("Demon", 3), false, "Core helper treats typeID 3 as non-Undead")
+	wheel:UpdateWheelVisuals(hw)
+	AssertEq(turnSlot.incompatibleReason, nil, "Undead: Turn Undead compatible")
+	AssertEq(exoSlot.incompatibleReason, nil, "Undead: Exorcism compatible")
+	AssertEq(repSlot.incompatibleReason, "Humanoid only", "Undead: Repentance incompatible")
+
+	-- 3. Demon (DB2 typeID 3): Exorcism enabled, Turn Undead & Repentance dimmed
+	curType, curTypeID, curIsPlayer = "Demon", 3, false
+	wheel:UpdateWheelVisuals(hw)
+	AssertEq(exoSlot.incompatibleReason, nil, "Demon: Exorcism compatible")
+	AssertEq(turnSlot.incompatibleReason, "Undead only", "Demon: Turn Undead incompatible")
+	AssertEq(repSlot.incompatibleReason, "Humanoid only", "Demon: Repentance incompatible")
+
+	-- 4. Enemy Player: Repentance enabled, Turn Undead & Exorcism dimmed
+	curType, curTypeID, curIsPlayer = "Humanoid", 7, true
+	wheel:UpdateWheelVisuals(hw)
+	AssertEq(repSlot.incompatibleReason, nil, "Player: Repentance compatible")
+	AssertEq(turnSlot.incompatibleReason, "Undead only", "Player: Turn Undead incompatible")
+	AssertEq(exoSlot.incompatibleReason, "Undead / Demon only", "Player: Exorcism incompatible")
+
+	-- 5. Secret creature type fails open (never falsely dims)
+	curIsPlayer = false
+	c.env.UnitCreatureType = function()
+		local sec = setmetatable({ __secret = true }, { __tostring = function() error("secret") end })
+		return sec, sec
+	end
+	wheel:UpdateWheelVisuals(hw)
+	AssertEq(turnSlot.incompatibleReason, nil, "Secret creature type fails open for Turn Undead")
+	AssertEq(exoSlot.incompatibleReason, nil, "Secret creature type fails open for Exorcism")
+	AssertEq(repSlot.incompatibleReason, nil, "Secret creature type fails open for Repentance")
+end)
+
+Test("114. PulseWheel: class-agnostic reuse for another class (e.g. Rogue hostile-only wheel)", function()
+	local c = CreateEnv({
+		knownSpells = {
+			["Sap"] = 6770,
+			["Blind"] = 2094,
+			["Kick"] = 1766,
+		},
+		spellById = {
+			[6770] = "Sap",
+			[2094] = "Blind",
+			[1766] = "Kick",
+		},
+	})
+	c.ns.SPELLS.SAP = "Sap"
+	c.ns.SPELLS.BLIND = "Blind"
+	c.ns.SPELLS.KICK = "Kick"
+
+	local rogueWheel = {}
+	c.ns.PulseWheel.Attach(rogueWheel, {
+		addonTitle = "RoguePulse",
+		framePrefix = "RoguePulseCCWheel",
+		bindingHeader = "ROGUEPULSE",
+		bindingLabel = "Open Rogue CC Wheel",
+		slashPrefix = "/rogue wheel",
+		dbKeys = {
+			enabled = "rogueWheelEnabled",
+			mode = "rogueWheelMode",
+			clearFocus = "rogueWheelClearFocus",
+			scale = "rogueWheelScale",
+		},
+		hostileSpells = {
+			{
+				dbKey = "rogueWheelSap",
+				spellKey = "SAP",
+				onlyTypes = { c.ns.PulseWheel.CREATURE_TYPES.HUMANOID },
+				allowPlayers = true,
+				reason = "Humanoid only",
+				label = "Sap",
+			},
+			{ dbKey = "rogueWheelBlind", spellKey = "BLIND", label = "Blind" },
+			{ dbKey = "rogueWheelKick", spellKey = "KICK", label = "Kick" },
+		},
+		friendlySpells = {},
+	})
+
+	rogueWheel:BuildWheels()
+	AssertEq(rogueWheel.built, true, "Rogue wheel builds via shared PulseWheel.Attach")
+	AssertEq(rogueWheel.friendlyWheel, nil, "Hostile-only class omits friendly wheel frame")
+	AssertEq(rogueWheel.controller:GetAttribute("hasHostileSlots"), true, "Rogue wheel has hostile slots")
+	AssertEq(rogueWheel.controller:GetAttribute("hasFriendlySlots"), false, "Rogue wheel has no friendly slots")
+	AssertEq(rogueWheel.hostileWheel.slots[1].spell, "Sap", "First slot is Sap")
+	AssertEq(rogueWheel.hostileWheel.slots[1].button:GetAttribute("macrotext1"),
+		"/cast [@focus,harm,nodead] Sap\n/clearfocus",
+		"Rogue Sap macro targets @focus and clears focus")
+
+	-- Check creature type restriction for Sap (Humanoid + Player allowed, Beast/Undead dimmed)
+	local curType, curTypeID, curIsPlayer = "Beast", 1, false
+	c.env.UnitIsPlayer = function(u)
+		if u == "focus" then return curIsPlayer end
+		return u == "player"
+	end
+	c.env.UnitCreatureType = function(u)
+		if u == "focus" then return curType, curTypeID end
+		return "Humanoid", 7
+	end
+	c.env.C_Spell.IsSpellInRange = function() return true end
+
+	rogueWheel:UpdateWheelVisuals(rogueWheel.hostileWheel)
+	AssertEq(rogueWheel.hostileWheel.slots[1].incompatibleReason, "Humanoid only", "Sap dimmed on Beast")
+	AssertEq(rogueWheel.hostileWheel.slots[2].incompatibleReason, nil, "Blind compatible on Beast")
+
+	curType, curTypeID, curIsPlayer = "Humanoid", 7, false
+	rogueWheel:UpdateWheelVisuals(rogueWheel.hostileWheel)
+	AssertEq(rogueWheel.hostileWheel.slots[1].incompatibleReason, nil, "Sap enabled on Humanoid")
+
+	curType, curTypeID, curIsPlayer = "Undead", 6, true
+	rogueWheel:UpdateWheelVisuals(rogueWheel.hostileWheel)
+	AssertEq(rogueWheel.hostileWheel.slots[1].incompatibleReason, nil, "Sap enabled on enemy Player")
+
+	-- Does not leak into RetPulse CCWheel DB or frames
+	local retWheel = c.ns:GetModule("CCWheel")
+	Assert(retWheel.trigger ~= rogueWheel.trigger, "Rogue wheel uses its own trigger button")
+	rogueWheel:HandleSlash("off")
+	AssertEq(c.ns.db.rogueWheelEnabled, false, "Rogue slash updates rogueWheelEnabled")
+	AssertEq(c.ns.db.ccWheelEnabled, true, "RetPulse ccWheelEnabled remains untouched")
+end)
+
+Test("115. PulseWheel: OOR blocking out of combat, autoClose=false keep-open mode, and OOC cast-success auto-close", function()
+	local clearFocusCalls = 0
+	local inRange = false
+	local c = CreateEnv({
+		knownSpells = {
+			["Hammer of Justice"] = 853,
+			["Judgement"] = 20271,
+		},
+	})
+	c.env.ClearFocus = function()
+		clearFocusCalls = clearFocusCalls + 1
+	end
+	c.env.C_Spell.IsSpellInRange = function(spell)
+		if spell == "Hammer of Justice" then return inRange end
+		return true
+	end
+
+	local wheel = c.ns:GetModule("CCWheel")
+	local hw = wheel.hostileWheel
+	local hojBtn = hw.slots[1].button
+
+	-- 1. Default autoClose=true sets wheel attribute & includes /clearfocus in petal macro
+	AssertEq(c.ns.db.ccWheelAutoClose, true, "ccWheelAutoClose defaults to true")
+	AssertEq(hw:GetAttribute("autoClose"), true, "Hostile wheel autoClose attribute is true")
+	AssertEq(hojBtn:GetAttribute("macrotext1"),
+		"/cast [@focus,harm,nodead] Hammer of Justice\n/clearfocus",
+		"Petal macro includes /clearfocus when autoClose=true")
+
+	-- 2. OOC OOR sets oocBlocked=true; moving into range clears oocBlocked=false
+	hw:Show()
+	hw:GetScript("OnShow")(hw)
+	AssertEq(hojBtn:GetAttribute("oocBlocked"), true, "OOC OOR sets oocBlocked=true")
+
+	inRange = true
+	wheel:UpdateWheelVisuals(hw)
+	AssertEq(hojBtn:GetAttribute("oocBlocked"), false, "Moving in range clears oocBlocked=false")
+
+	-- In combat, UpdateSlotVisual must never mutate oocBlocked
+	inRange = false
+	c.SetCombat(true)
+	wheel:UpdateWheelVisuals(hw)
+	AssertEq(hojBtn:GetAttribute("oocBlocked"), false, "Combat UpdateSlotVisual never mutates oocBlocked")
+	c.SetCombat(false)
+
+	-- 3. /rp wheel autoclose toggles to keep-open mode
+	c.ns:HandleSlash("wheel autoclose")
+	AssertEq(c.ns.db.ccWheelAutoClose, false, "/rp wheel autoclose toggles ccWheelAutoClose to false")
+	AssertEq(hw:GetAttribute("autoClose"), false, "Hostile wheel autoClose attribute updates to false")
+	AssertEq(hojBtn:GetAttribute("macrotext1"),
+		"/cast [@focus,harm,nodead] Hammer of Justice",
+		"Keep-open mode omits /clearfocus from left-click petal macro")
+	AssertEq(hojBtn:GetAttribute("macrotext2"), "/clearfocus",
+		"Right-click still clears focus in keep-open mode")
+	AssertEq(hw.centerBtn:GetAttribute("macrotext1"), "/clearfocus",
+		"Center cancel still clears focus in keep-open mode")
+	AssertEq(wheel.trigger:GetAttribute("macrotext-clear"), "/clearfocus",
+		"Trigger close still clears focus in keep-open mode")
+
+	-- 4. OOC cast success in keep-open mode auto-closes the wheel and clears focus
+	hw:Show()
+	AssertEq(hw:IsShown(), true, "Wheel is open before OOC cast")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "c1", 20271)
+	AssertEq(hw:IsShown(), false, "OOC UNIT_SPELLCAST_SUCCEEDED for wheel spell closes wheel")
+	AssertEq(clearFocusCalls, 1, "OOC UNIT_SPELLCAST_SUCCEEDED calls ClearFocus")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

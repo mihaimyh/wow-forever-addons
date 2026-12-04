@@ -197,6 +197,7 @@ function buildZip(addonName, addonDir, version, tocFiles) {
 
 	const filesToCopy = [`${addonName}.toc`, ...tocFiles];
 	if (fs.existsSync(path.join(addonDir, "CHANGELOG.md"))) filesToCopy.push("CHANGELOG.md");
+	if (fs.existsSync(path.join(addonDir, "Bindings.xml"))) filesToCopy.push("Bindings.xml");
 	if (fs.existsSync(path.join(addonDir, "LICENSE"))) filesToCopy.push("LICENSE");
 	if (fs.existsSync(path.join(REPO_ROOT, "LICENSE")) && !filesToCopy.includes("LICENSE")) {
 		fs.copyFileSync(path.join(REPO_ROOT, "LICENSE"), path.join(stageAddon, "LICENSE"));

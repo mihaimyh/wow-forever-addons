@@ -2,6 +2,20 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.5.0] - 2026-12-04
+
+### Added
+- **Dual Mouseover CC & Support Radial Wheel** (`CCWheel.lua`, `Bindings.xml`):
+  - Combat-safe cursor-anchored radial wheel triggered via native keybinding (`Options -> Keybindings -> RetPulse -> Open CC / Support Wheel (Mouseover)` or `/rp wheel bind <KEY>`).
+  - Strict mouseover gating (`[@mouseover,harm,nodead][@mouseover,help,nodead]`) with `@focus` default locking and automatic `/clearfocus` (keeping your current DPS target and auto-attack untouched), plus an optional `@target` locking mode in Settings.
+  - **Hostile CC Wheel** (`Hammer of Justice`, `Repentance`, `Turn Undead`, `Judgement`, `Hammer of Wrath`, `Exorcism`) and **Friendly Support Wheel** (`Blessing of Protection`, `Blessing of Freedom`, `Blessing of Sacrifice`, `Cleanse` with automatic `Purify` fallback, `Lay on Hands`), automatically filtered to learned spells and individually toggleable in Settings.
+  - Live secret-safe cooldown swipes, enhanced out-of-range red tinting and `(Out of range)` hover caption, mana tinting, creature-type compatibility dimming (`Turn Undead` for Undead, `Exorcism` for Undead/Demon, `Repentance` for Humanoid/Player), out-of-combat OOR/CD/incompatible click guard (`oocBlocked`) + configurable in-combat `Auto-close on click` toggle (`ccWheelAutoClose`), full Masque skinning (`RetPulse -> CC Wheel`) with zero-taint `SetScale` hover zoom, dedicated `CC & Support Wheel` Settings subcategory, and `/rp wheel` slash commands.
+- **Shared `PulseWheel` library** (`Shared/PulseWheel.lua` → `Libs/PulseWheel.lua`): extracted the class-agnostic radial wheel engine so other `*Pulse` addons can adopt it without duplicating code.
+
+### Fixed
+- **Undead creature type ID** (`Core.lua`): corrected `IsUndeadCreatureType` / `UNDEAD_CREATURE_TYPES` to WoW DB2 ID `6` (`3` = Demon, `6` = Undead).
+- **CurseForge packaging** (`scripts/release-curseforge.mjs`): bundle `Bindings.xml` automatically when present in an addon directory.
+
 ## [2.4.1] - 2026-12-04
 
 ### Added

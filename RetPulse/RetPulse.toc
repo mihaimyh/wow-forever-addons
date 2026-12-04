@@ -2,7 +2,7 @@
 ## Title: RetPulse
 ## Notes: Retribution Paladin rotation advisor and Unsealed Wrath echo tracker for WoW: Forever.
 ## Author: mdumi
-## Version: 2.4.1
+## Version: 2.5.0
 ## X-Curse-Project-ID: 1822620
 ## SavedVariables: RetPulseDB
 ## IconTexture: Interface\Icons\Spell_Holy_SealOfWisdom
@@ -12,6 +12,7 @@
 
 Libs\PulseCore.lua
 Libs\PulseUI.lua
+Libs\PulseWheel.lua
 Core.lua
 Keybinds.lua
 WeaponEngine.lua
@@ -25,4 +26,5 @@ UITheme.lua
 FX.lua
 UI.lua
 PortraitRing.lua
+CCWheel.lua
 Config.lua
