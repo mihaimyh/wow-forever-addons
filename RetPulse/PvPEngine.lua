@@ -11,22 +11,6 @@ local PvPEngine = ns:NewModule("PvPEngine")
 local IsKnown = ns.IsSpellKnownByName
 local SafeBool = ns.SafeBool
 
-local HEAL_SPELLS = {
-	["Flash Heal"] = true,
-	["Greater Heal"] = true,
-	["Heal"] = true,
-	["Lesser Heal"] = true,
-	["Binding Heal"] = true,
-	["Prayer of Healing"] = true,
-	["Holy Light"] = true,
-	["Flash of Light"] = true,
-	["Healing Touch"] = true,
-	["Regrowth"] = true,
-	["Healing Wave"] = true,
-	["Lesser Healing Wave"] = true,
-	["Chain Heal"] = true,
-}
-
 local CASTER_HEALER_CLASSES = {
 	PRIEST = true,
 	MAGE = true,
@@ -113,7 +97,8 @@ function PvPEngine:OnLogin()
 				self.burstActiveUntil = now + 15.0
 			end
 		elseif unit == "target" and self:IsPvpTarget() then
-			if name == "Blink" then
+			if (type(spellID) == "number" and not ns.IsSecret(spellID) and spellID == 1953)
+				or name == ns.SPELLS.BLINK then
 				self.hojActiveUntil = nil
 				self.targetBlinkedUntil = now + 4.0
 			end
@@ -125,7 +110,9 @@ function PvPEngine:OnLogin()
 		self.hojActiveUntil = nil
 		self.repActiveUntil = nil
 		local name = ns.GetSpellNameByID(spellID)
-		if name and HEAL_SPELLS[name] then
+		local isHeal = (type(spellID) == "number" and not ns.IsSecret(spellID) and ns.HEAL_SPELL_IDS and ns.HEAL_SPELL_IDS[spellID] == true)
+			or (name and ns.HEAL_SPELL_NAMES and ns.HEAL_SPELL_NAMES[name] == true)
+		if isHeal then
 			local key = self:GetTargetKey()
 			if key then
 				self.knownHealers[key] = true
@@ -309,8 +296,15 @@ function PvPEngine:GetLossOfControlInfo()
 	return info
 end
 
-function PvPEngine:IsPvpTrinketSpellName(spellName)
+function PvPEngine:IsPvpTrinketSpellName(spellName, spellID)
+	if type(spellID) == "number" and not ns.IsSecret(spellID)
+		and ns.PVP_TRINKET_SPELL_IDS and ns.PVP_TRINKET_SPELL_IDS[spellID] then
+		return true
+	end
 	if type(spellName) ~= "string" then return false end
+	if ns.PVP_TRINKET_SPELL_NAMES and ns.PVP_TRINKET_SPELL_NAMES[spellName] then
+		return true
+	end
 	local lower = spellName:lower()
 	return lower:find("pvp trinket", 1, true) ~= nil
 		or lower:find("insignia", 1, true) ~= nil
@@ -325,8 +319,8 @@ function PvPEngine:FindReadyPvpTrinket()
 	for _, slot in ipairs({ 13, 14 }) do
 		local okI, itemID = pcall(GetInventoryItemID, "player", slot)
 		if okI and type(itemID) == "number" and not ns.IsSecret(itemID) then
-			local okS, spellName = pcall(C_Item.GetItemSpell, itemID)
-			if okS and type(spellName) == "string" and not ns.IsSecret(spellName) and self:IsPvpTrinketSpellName(spellName) then
+			local okS, spellName, spellID = pcall(C_Item.GetItemSpell, itemID)
+			if okS and type(spellName) == "string" and not ns.IsSecret(spellName) and self:IsPvpTrinketSpellName(spellName, spellID) then
 				local okC, start, duration, enable = pcall(C_Item.GetItemCooldown, itemID)
 				if okC and ns.IsReadable(start) and ns.IsReadable(duration) and ns.IsReadable(enable) and (enable == true or enable == 1) then
 					if start == 0 or duration == 0 or (start + duration - GetTime()) <= 0.2 then

@@ -58,56 +58,85 @@ end
 
 -- In combat the client reports cooldowns as secret values, so the queue keeps
 -- its own clock from the cast events it can read.
-local BASE_COOLDOWN = {
-	["Judgement"] = 10,
-	["Holy Strike"] = 10,
-	["Exorcism"] = 15,
-	["Hammer of Wrath"] = 6,
-	["Hammer of Justice"] = 60,
-	["Consecration"] = 8,
-	["Holy Shock"] = 30,
-	["Holy Wrath"] = 60,
-	["Avenging Wrath"] = 180,
-	["Blood Fury"] = 120,
-	["Berserking"] = 180,
-	["Blessing of Freedom"] = 25,
-	["Repentance"] = 60,
-	["Will of the Forsaken"] = 120,
-	["Divine Shield"] = 300,
-	["Divine Protection"] = 300,
-	["Blessing of Protection"] = 300,
-	["Every Man for Himself"] = 120,
+local BASE_COOLDOWN_KEYS = {
+	JUDGEMENT           = 10,
+	HOLY_STRIKE         = 10,
+	EXORCISM            = 15,
+	HAMMER_OF_WRATH     = 6,
+	HAMMER_OF_JUSTICE   = 60,
+	CONSECRATION        = 8,
+	HOLY_SHOCK          = 30,
+	HOLY_WRATH          = 60,
+	AVENGING_WRATH      = 180,
+	BLOOD_FURY          = 120,
+	BERSERKING          = 180,
+	BLESSING_FREEDOM    = 25,
+	REPENTANCE          = 60,
+	WILL_OF_FORSAKEN    = 120,
+	DIVINE_SHIELD       = 300,
+	DIVINE_PROTECTION   = 300,
+	BLESSING_PROTECTION = 300,
+	EVERY_MAN           = 120,
 }
 
 -- Judgement and major offensive cooldowns are off the global cooldown.
 local GCD = 1.5
-local OFF_GCD = {
-	["Judgement"] = true,
-	["Avenging Wrath"] = true,
-	["Blood Fury"] = true,
-	["Berserking"] = true,
-	["Will of the Forsaken"] = true,
-	["Every Man for Himself"] = true,
+local OFF_GCD_KEYS = {
+	JUDGEMENT        = true,
+	AVENGING_WRATH   = true,
+	BLOOD_FURY       = true,
+	BERSERKING       = true,
+	WILL_OF_FORSAKEN = true,
+	EVERY_MAN        = true,
 }
-local GCD_SPELLS = {
-	["Holy Strike"] = true,
-	["Exorcism"] = true,
-	["Hammer of Wrath"] = true,
-	["Hammer of Justice"] = true,
-	["Consecration"] = true,
-	["Holy Shock"] = true,
-	["Holy Wrath"] = true,
-	["Blessing of Kings"] = true,
-	["Blessing of Might"] = true,
-	["Blessing of Wisdom"] = true,
-	["Blessing of Freedom"] = true,
-	["Blessing of Protection"] = true,
-	["Repentance"] = true,
-	["Divine Shield"] = true,
-	["Divine Protection"] = true,
+local GCD_SPELL_KEYS = {
+	HOLY_STRIKE         = true,
+	EXORCISM            = true,
+	HAMMER_OF_WRATH     = true,
+	HAMMER_OF_JUSTICE   = true,
+	CONSECRATION        = true,
+	HOLY_SHOCK          = true,
+	HOLY_WRATH          = true,
+	BLESSING_KINGS      = true,
+	GREATER_BLESSING_KINGS = true,
+	BLESSING_MIGHT      = true,
+	GREATER_BLESSING_MIGHT = true,
+	BLESSING_WISDOM     = true,
+	GREATER_BLESSING_WISDOM = true,
+	BLESSING_FREEDOM    = true,
+	BLESSING_PROTECTION = true,
+	REPENTANCE          = true,
+	DIVINE_SHIELD       = true,
+	DIVINE_PROTECTION   = true,
 }
 
+local BASE_COOLDOWN, OFF_GCD, GCD_SPELLS = {}, {}, {}
+local cachedSpellsVersion
+
+local function EnsureSpellTables()
+	if cachedSpellsVersion == ns.spellsVersion then return end
+	cachedSpellsVersion = ns.spellsVersion
+	local S = ns.SPELLS or {}
+	local base, off, gcd = {}, {}, {}
+	for k, v in pairs(BASE_COOLDOWN_KEYS) do
+		local nm = S[k] or (ns.SPELL_FALLBACKS and ns.SPELL_FALLBACKS[k])
+		if nm then base[nm] = v end
+	end
+	for k, v in pairs(OFF_GCD_KEYS) do
+		local nm = S[k] or (ns.SPELL_FALLBACKS and ns.SPELL_FALLBACKS[k])
+		if nm then off[nm] = v end
+	end
+	for k, v in pairs(GCD_SPELL_KEYS) do
+		local nm = S[k] or (ns.SPELL_FALLBACKS and ns.SPELL_FALLBACKS[k])
+		if nm then gcd[nm] = v end
+	end
+	BASE_COOLDOWN, OFF_GCD, GCD_SPELLS = base, off, gcd
+end
+
+EnsureSpellTables()
+
 function PriorityQueue:OnLogin()
+	EnsureSpellTables()
 	self.current = nil
 	self.next = nil
 	self.cdUntil = {}
@@ -149,6 +178,7 @@ function PriorityQueue:OnLogin()
 end
 
 function PriorityQueue:OnProcGlow(spellID)
+	EnsureSpellTables()
 	local name = ns.GetSpellNameByID(spellID)
 	if not name or not BASE_COOLDOWN[name] then return end
 	-- Ignore a glow refresh on the same tick as our own cast (e.g. execute overlay).
@@ -161,6 +191,7 @@ function PriorityQueue:OnProcGlow(spellID)
 end
 
 function PriorityQueue:NoteCast(spellID)
+	EnsureSpellTables()
 	local name = ns.GetSpellNameByID(spellID)
 	if not name or not ns.IsPlayerSpellCast(spellID, name) then return end
 
@@ -207,6 +238,7 @@ end
 -- recommended spell icon, or (nil, nil) when the spell is ready to cast.
 function PriorityQueue:GetCooldownWindow(name)
 	if not name then return nil, nil end
+	EnsureSpellTables()
 	local now = GetTime()
 
 	if not InCombatLockdown() then
@@ -249,6 +281,7 @@ end
 
 function PriorityQueue:GetRemainingInfo(name)
 	if not name then return nil, "none" end
+	EnsureSpellTables()
 
 	-- Out of combat the client's cooldowns are readable and accurate, and the
 	-- local model is only debris from the last fight. Never show a countdown
@@ -316,9 +349,11 @@ function PriorityQueue:GetSealPair()
 		secondaryName = rotation.secondary
 		secondaryStacks = rotation.secondaryStacks
 	else
-		primaryName = manual.sealA or ns.SPELLS.SEAL_COMMAND
+		primaryName = ns.ResolveSpellSetting and ns.ResolveSpellSetting(manual.sealA, "SEAL_COMMAND")
+			or manual.sealA or ns.SPELLS.SEAL_COMMAND
 		primaryStacks = manual.stacksA or 3
-		secondaryName = manual.sealB or ns.SPELLS.SEAL_RIGHT
+		secondaryName = ns.ResolveSpellSetting and ns.ResolveSpellSetting(manual.sealB, "SEAL_RIGHT")
+			or manual.sealB or ns.SPELLS.SEAL_RIGHT
 		secondaryStacks = manual.stacksB or 1
 	end
 
@@ -364,6 +399,7 @@ function PriorityQueue:IsTwistReady(hasUnsealedWrath)
 end
 
 function PriorityQueue:Evaluate()
+	EnsureSpellTables()
 	local tracker = ns:GetModule("CombatTracker")
 	local engine = ns:GetModule("WeaponEngine")
 	local pvp = ns:GetModule("PvPEngine")
@@ -401,9 +437,14 @@ function PriorityQueue:Evaluate()
 		if tracker and tracker.IsTargetUndeadOrDemon then
 			exorcismTarget = tracker:IsTargetUndeadOrDemon()
 		else
-			local creatureType = UnitCreatureType and UnitCreatureType("target") or nil
-			if creatureType ~= nil and ns.IsSecret(creatureType) then creatureType = nil end
-			exorcismTarget = creatureType == "Undead" or creatureType == "Demon"
+			local creatureType, creatureTypeID
+			if UnitCreatureType then
+				local okT, ct, ctID = pcall(UnitCreatureType, "target")
+				if okT then
+					creatureType, creatureTypeID = ct, ctID
+				end
+			end
+			exorcismTarget = ns.IsUndeadOrDemonCreatureType(creatureType, creatureTypeID) == true
 		end
 	end
 	local swingOpen = tracker:IsSwingWindowOpen(GCD)
@@ -517,9 +558,9 @@ function PriorityQueue:Evaluate()
 		for _, slot in ipairs({ 13, 14 }) do
 			local okI, itemID = pcall(GetInventoryItemID, "player", slot)
 			if okI and type(itemID) == "number" and not ns.IsSecret(itemID) then
-				local okS, spellName = pcall(C_Item.GetItemSpell, itemID)
+				local okS, spellName, spellID = pcall(C_Item.GetItemSpell, itemID)
 				if okS and type(spellName) == "string" and not ns.IsSecret(spellName)
-					and not (pvp and pvp.IsPvpTrinketSpellName and pvp:IsPvpTrinketSpellName(spellName)) then
+					and not (pvp and pvp.IsPvpTrinketSpellName and pvp:IsPvpTrinketSpellName(spellName, spellID)) then
 					local okC, start, duration, enable = pcall(C_Item.GetItemCooldown, itemID)
 					if okC and ns.IsReadable(start) and ns.IsReadable(duration) and ns.IsReadable(enable) and (enable == true or enable == 1) then
 						if start == 0 or duration == 0 or (start + duration - GetTime()) <= 0.2 then

@@ -52,7 +52,40 @@ local BUILDS = {
 	leveling = MakeBuild("Retribution (Leveling)", "Deflection"),
 }
 
+-- Verified WoW: Forever 16001 talent IDs (spellID, definitionID, nodeID) so
+-- talent matching works regardless of client language.
+local TALENT_IDS = {
+	["Benediction"]                      = { spellID = 20101,   defID = 135236, nodeID = 105706 },
+	["Deflection"]                       = { spellID = 20060,   defID = 135237, nodeID = 105707 },
+	["Improved Judgement"]               = { spellID = 25956,   defID = 135235, nodeID = 105705 },
+	["Conviction"]                       = { spellID = 20117,   defID = 135233, nodeID = 105703 },
+	["Pursuit of Justice"]               = { spellID = 26022,   defID = 135229, nodeID = 105699 },
+	["Seal of Command"]                  = { spellID = 20375,   defID = 135226, nodeID = 105696 },
+	["Sanctified Judgement"]             = { spellID = 1311074, defID = 135231, nodeID = 105701 },
+	["Sacred Arbiter"]                   = { spellID = 1311087, defID = 135230, nodeID = 105700 },
+	["Two-Handed Weapon Specialization"] = { spellID = 20111,   defID = 135227, nodeID = 105697 },
+	["Vengeance"]                        = { spellID = 20049,   defID = 135223, nodeID = 105693 },
+	["Repentance"]                       = { spellID = 20066,   defID = 135224, nodeID = 105694 },
+	["Vindication"]                      = { spellID = 9452,    defID = 135232, nodeID = 105702 },
+	["Champion of the Light"]            = { spellID = 1311084, defID = 142634, nodeID = 110882 },
+	["Unsealed Wrath"]                   = { spellID = 1310735, defID = 135222, nodeID = 105692 },
+	["Divine Strength"]                  = { spellID = 20262,   defID = 145961, nodeID = 113630 },
+	["Reverence"]                        = { spellID = 1310899, defID = 142623, nodeID = 110871 },
+	["Improved Seals"]                   = { spellID = 20224,   defID = 134829, nodeID = 105334 },
+	["Holy Conduit"]                     = { spellID = 1237268, defID = 135234, nodeID = 105704 },
+	["Purifying Power"]                  = { spellID = 429144,  defID = 134822, nodeID = 105327 },
+	["Divine Precision"]                 = { spellID = 1310904, defID = 134819, nodeID = 105324 },
+}
+
+local KEY_BY_SPELL_ID, KEY_BY_DEF_ID, KEY_BY_NODE_ID = {}, {}, {}
+for key, ids in pairs(TALENT_IDS) do
+	if ids.spellID then KEY_BY_SPELL_ID[ids.spellID] = key end
+	if ids.defID   then KEY_BY_DEF_ID[ids.defID]     = key end
+	if ids.nodeID  then KEY_BY_NODE_ID[ids.nodeID]   = key end
+end
+
 Talents.BUILDS = BUILDS
+Talents.TALENT_IDS = TALENT_IDS
 
 function Talents:OnInitialize()
 	self.hooked = false
@@ -156,6 +189,18 @@ local function ResolveButtonTalentName(configID, button)
 
 	local okD, defInfo = pcall(C_Traits.GetDefinitionInfo, entryInfo.definitionID)
 	if not okD or type(defInfo) ~= "table" then return nil end
+
+	-- Match by spellID, definitionID, or nodeID first so localized clients resolve
+	-- straight to the canonical build key; fall back to name for custom mocks.
+	if ns.IsReadable(defInfo.spellID) and KEY_BY_SPELL_ID[defInfo.spellID] then
+		return KEY_BY_SPELL_ID[defInfo.spellID]
+	end
+	if ns.IsReadable(entryInfo.definitionID) and KEY_BY_DEF_ID[entryInfo.definitionID] then
+		return KEY_BY_DEF_ID[entryInfo.definitionID]
+	end
+	if ns.IsReadable(nodeInfo.ID) and KEY_BY_NODE_ID[nodeInfo.ID] then
+		return KEY_BY_NODE_ID[nodeInfo.ID]
+	end
 
 	-- Match Blizzard TalentUtil.GetTalentName: overrideName wins over spell name.
 	if type(defInfo.overrideName) == "string" and defInfo.overrideName ~= "" and not ns.IsSecret(defInfo.overrideName) then

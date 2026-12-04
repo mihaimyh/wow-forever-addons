@@ -7,43 +7,384 @@ local addonName, ns = ...
 -- Midnight's addon restrictions apply: no combat log, secret values in combat.
 ns.printColor = "c8a44a"
 
--- Rank-independent spell names. IDs differ per rank, so we resolve by name.
-ns.SPELLS = {
-	JUDGEMENT       = "Judgement",
-	HOLY_STRIKE     = "Holy Strike",
-	EXORCISM        = "Exorcism",
-	CONSECRATION    = "Consecration",
-	HAMMER_OF_WRATH = "Hammer of Wrath",
-	HAMMER_OF_JUSTICE = "Hammer of Justice",
-	HOLY_SHOCK      = "Holy Shock",
-	HOLY_WRATH      = "Holy Wrath",
-	SEAL_COMMAND    = "Seal of Command",
-	SEAL_RIGHT      = "Seal of Righteousness",
-	SEAL_FURY       = "Seal of Fury",
-	SEAL_CRUSADER   = "Seal of the Crusader",
-	BLESSING_KINGS  = "Blessing of Kings",
-	BLESSING_MIGHT  = "Blessing of Might",
-	BLESSING_WISDOM = "Blessing of Wisdom",
-	AURA_RETRIBUTION = "Retribution Aura",
-	AURA_SANCTITY    = "Sanctity Aura",
-	AURA_DEVOTION    = "Devotion Aura",
-	AURA_CONCENTRATION = "Concentration Aura",
-	UNSEALED_WRATH  = "Unsealed Wrath",
-	PURIFY          = "Purify",
-	CLEANSE         = "Cleanse",
-	RIGHTEOUS_FURY  = "Righteous Fury",
-	AVENGING_WRATH  = "Avenging Wrath",
-	BLOOD_FURY      = "Blood Fury",
-	BERSERKING      = "Berserking",
-	BLESSING_FREEDOM = "Blessing of Freedom",
-	REPENTANCE      = "Repentance",
-	SEAL_JUSTICE    = "Seal of Justice",
-	WILL_OF_FORSAKEN = "Will of the Forsaken",
-	DIVINE_SHIELD   = "Divine Shield",
-	DIVINE_PROTECTION = "Divine Protection",
-	BLESSING_PROTECTION = "Blessing of Protection",
-	EVERY_MAN       = "Every Man for Himself",
+-- ID-backed localized spell registry. Reference spell IDs resolve to the
+-- client's localized spell name so ranked spell APIs (C_Spell.*,
+-- SecureActionButtonTemplate, Keybinds) work in every WoW client language.
+ns.SPELL_FALLBACKS = {
+	JUDGEMENT                = "Judgement",
+	HOLY_STRIKE              = "Holy Strike",
+	EXORCISM                 = "Exorcism",
+	CONSECRATION             = "Consecration",
+	HAMMER_OF_WRATH          = "Hammer of Wrath",
+	HAMMER_OF_JUSTICE        = "Hammer of Justice",
+	HOLY_SHOCK               = "Holy Shock",
+	HOLY_WRATH               = "Holy Wrath",
+	SEAL_COMMAND             = "Seal of Command",
+	SEAL_RIGHT               = "Seal of Righteousness",
+	SEAL_FURY                = "Seal of Fury",
+	SEAL_CRUSADER            = "Seal of the Crusader",
+	SEAL_JUSTICE             = "Seal of Justice",
+	SEAL_LIGHT               = "Seal of Light",
+	SEAL_WISDOM              = "Seal of Wisdom",
+	BLESSING_KINGS           = "Blessing of Kings",
+	GREATER_BLESSING_KINGS   = "Greater Blessing of Kings",
+	BLESSING_MIGHT           = "Blessing of Might",
+	GREATER_BLESSING_MIGHT   = "Greater Blessing of Might",
+	BLESSING_WISDOM          = "Blessing of Wisdom",
+	GREATER_BLESSING_WISDOM  = "Greater Blessing of Wisdom",
+	BLESSING_FREEDOM         = "Blessing of Freedom",
+	BLESSING_PROTECTION      = "Blessing of Protection",
+	BLESSING_SACRIFICE       = "Blessing of Sacrifice",
+	BLESSING_SALVATION       = "Blessing of Salvation",
+	GREATER_BLESSING_SALVATION = "Greater Blessing of Salvation",
+	BLESSING_SANCTUARY       = "Blessing of Sanctuary",
+	GREATER_BLESSING_SANCTUARY = "Greater Blessing of Sanctuary",
+	BLESSING_LIGHT           = "Blessing of Light",
+	GREATER_BLESSING_LIGHT   = "Greater Blessing of Light",
+	AURA_RETRIBUTION         = "Retribution Aura",
+	AURA_SANCTITY            = "Sanctity Aura",
+	AURA_DEVOTION            = "Devotion Aura",
+	AURA_CONCENTRATION       = "Concentration Aura",
+	AURA_SHADOW_RES          = "Shadow Resistance Aura",
+	AURA_FROST_RES           = "Frost Resistance Aura",
+	AURA_FIRE_RES            = "Fire Resistance Aura",
+	UNSEALED_WRATH           = "Unsealed Wrath",
+	PURIFY                   = "Purify",
+	CLEANSE                  = "Cleanse",
+	RIGHTEOUS_FURY           = "Righteous Fury",
+	AVENGING_WRATH           = "Avenging Wrath",
+	BLOOD_FURY               = "Blood Fury",
+	BERSERKING               = "Berserking",
+	REPENTANCE               = "Repentance",
+	WILL_OF_FORSAKEN         = "Will of the Forsaken",
+	DIVINE_SHIELD            = "Divine Shield",
+	DIVINE_PROTECTION        = "Divine Protection",
+	EVERY_MAN                = "Every Man for Himself",
+	BLINK                    = "Blink",
 }
+
+ns.SPELL_IDS = {
+	JUDGEMENT                  = 20271,
+	HOLY_STRIKE                = 678,
+	EXORCISM                   = 879,
+	CONSECRATION               = 26573,
+	HAMMER_OF_WRATH            = 24275,
+	HAMMER_OF_JUSTICE          = 853,
+	HOLY_SHOCK                 = 20473,
+	HOLY_WRATH                 = 2812,
+	SEAL_COMMAND               = 20375,
+	SEAL_RIGHT                 = { 21084, 20288 },
+	SEAL_FURY                  = 1311656,
+	SEAL_CRUSADER              = { 21082, 20305 },
+	SEAL_JUSTICE               = 20164,
+	SEAL_LIGHT                 = 20165,
+	SEAL_WISDOM                = 20166,
+	BLESSING_KINGS             = 20217,
+	GREATER_BLESSING_KINGS     = 25898,
+	BLESSING_MIGHT             = { 19740, 19834, 19835 },
+	GREATER_BLESSING_MIGHT     = 25782,
+	BLESSING_WISDOM            = { 19742, 19850 },
+	GREATER_BLESSING_WISDOM    = 25894,
+	BLESSING_FREEDOM           = 1044,
+	BLESSING_PROTECTION        = { 1022, 5599 },
+	BLESSING_SACRIFICE         = 6940,
+	BLESSING_SALVATION         = 1038,
+	GREATER_BLESSING_SALVATION = 25895,
+	BLESSING_SANCTUARY         = 20911,
+	GREATER_BLESSING_SANCTUARY = 25899,
+	BLESSING_LIGHT             = 19977,
+	GREATER_BLESSING_LIGHT     = 25890,
+	AURA_RETRIBUTION           = 7294,
+	AURA_SANCTITY              = 20218,
+	AURA_DEVOTION              = { 465, 643 },
+	AURA_CONCENTRATION         = 19746,
+	AURA_SHADOW_RES            = 19876,
+	AURA_FROST_RES             = 19888,
+	AURA_FIRE_RES              = 19891,
+	UNSEALED_WRATH             = 1310735,
+	PURIFY                     = 1152,
+	CLEANSE                    = 4987,
+	RIGHTEOUS_FURY             = 25780,
+	AVENGING_WRATH             = 31884,
+	BLOOD_FURY                 = 20572,
+	BERSERKING                 = { 20554, 26297 },
+	REPENTANCE                 = 20066,
+	WILL_OF_FORSAKEN           = 7744,
+	DIVINE_SHIELD              = 642,
+	DIVINE_PROTECTION          = { 498, 5573 },
+	EVERY_MAN                  = 59752,
+	BLINK                      = 1953,
+}
+
+ns.HEAL_SPELL_DEFS = {
+	{ 2061,  "Flash Heal" },
+	{ 2060,  "Greater Heal" },
+	{ 2054,  "Heal" },
+	{ 2050,  "Lesser Heal" },
+	{ 32546, "Binding Heal" },
+	{ 596,   "Prayer of Healing" },
+	{ 635,   "Holy Light" },
+	{ 19750, "Flash of Light" },
+	{ 5185,  "Healing Touch" },
+	{ 8936,  "Regrowth" },
+	{ 331,   "Healing Wave" },
+	{ 8004,  "Lesser Healing Wave" },
+	{ 1064,  "Chain Heal" },
+}
+
+ns.PVP_TRINKET_SPELL_IDS = {
+	[23273] = true,
+	[23274] = true,
+	[23275] = true,
+	[23276] = true,
+	[23277] = true,
+	[23278] = true,
+	[5579]  = true,
+	[42292] = true,
+	[59752] = true,
+}
+
+ns.KEY_BY_FALLBACK = {}
+for key, fallback in pairs(ns.SPELL_FALLBACKS) do
+	ns.KEY_BY_FALLBACK[fallback] = key
+end
+
+ns.SPELLS = ns.SPELLS or {}
+ns.spellsVersion = ns.spellsVersion or 0
+
+local function ResolveSpellEntry(idOrList, fallback)
+	if type(idOrList) == "table" then
+		for _, id in ipairs(idOrList) do
+			local nm = ns.GetSpellNameByID(id)
+			if nm and nm ~= "" then return nm end
+		end
+	elseif type(idOrList) == "number" then
+		local nm = ns.GetSpellNameByID(idOrList)
+		if nm and nm ~= "" then return nm end
+	end
+	return fallback
+end
+
+local function ComputeSharedSpacePrefix(a, b)
+	if type(a) ~= "string" or type(b) ~= "string" then return nil end
+	local limit = math.min(#a, #b)
+	local lastSpace = 0
+	for i = 1, limit do
+		local ba = a:byte(i)
+		if ba ~= b:byte(i) then break end
+		if ba == 32 then lastSpace = i end
+	end
+	if lastSpace > 0 then
+		return a:sub(1, lastSpace)
+	end
+	return nil
+end
+
+function ns.ResolveSpells()
+	local S = ns.SPELLS
+	local keyByName = {}
+	for key, fallback in pairs(ns.SPELL_FALLBACKS) do
+		local resolved = ResolveSpellEntry(ns.SPELL_IDS[key], fallback)
+		S[key] = resolved
+		if resolved and resolved ~= "" and not keyByName[resolved] then
+			keyByName[resolved] = key
+		end
+	end
+	ns.KEY_BY_NAME = keyByName
+	ns.spellsVersion = (ns.spellsVersion or 0) + 1
+
+	ns.SEAL_NAMES = {
+		[S.SEAL_COMMAND]  = true,
+		[S.SEAL_RIGHT]    = true,
+		[S.SEAL_FURY]     = true,
+		[S.SEAL_CRUSADER] = true,
+		[S.SEAL_JUSTICE]  = true,
+		[S.SEAL_LIGHT]    = true,
+		[S.SEAL_WISDOM]   = true,
+	}
+
+	local greaterByBase = {
+		[S.BLESSING_KINGS]     = S.GREATER_BLESSING_KINGS,
+		[S.BLESSING_MIGHT]     = S.GREATER_BLESSING_MIGHT,
+		[S.BLESSING_WISDOM]    = S.GREATER_BLESSING_WISDOM,
+		[S.BLESSING_SALVATION] = S.GREATER_BLESSING_SALVATION,
+		[S.BLESSING_SANCTUARY] = S.GREATER_BLESSING_SANCTUARY,
+		[S.BLESSING_LIGHT]     = S.GREATER_BLESSING_LIGHT,
+	}
+	local baseByGreater = {}
+	for baseName, greaterName in pairs(greaterByBase) do
+		if greaterName and greaterName ~= "" then
+			baseByGreater[greaterName] = baseName
+		end
+	end
+	ns.GREATER_BLESSING_BY_BASE = greaterByBase
+	ns.BASE_BLESSING_BY_GREATER = baseByGreater
+
+	ns.STAT_BLESSING_LIST = {
+		S.BLESSING_KINGS,
+		S.GREATER_BLESSING_KINGS,
+		S.BLESSING_MIGHT,
+		S.GREATER_BLESSING_MIGHT,
+		S.BLESSING_WISDOM,
+		S.GREATER_BLESSING_WISDOM,
+	}
+	ns.STAT_BLESSING_NAMES = {}
+	for _, nm in ipairs(ns.STAT_BLESSING_LIST) do
+		ns.STAT_BLESSING_NAMES[nm] = true
+	end
+
+	ns.NON_STAT_BLESSING_NAMES = {
+		[S.BLESSING_FREEDOM]           = true,
+		[S.BLESSING_PROTECTION]        = true,
+		[S.BLESSING_SACRIFICE]         = true,
+		[S.BLESSING_SALVATION]         = true,
+		[S.GREATER_BLESSING_SALVATION] = true,
+		[S.BLESSING_SANCTUARY]         = true,
+		[S.GREATER_BLESSING_SANCTUARY] = true,
+		[S.BLESSING_LIGHT]             = true,
+		[S.GREATER_BLESSING_LIGHT]     = true,
+	}
+
+	ns.BLESSING_NAMES = {}
+	for nm in pairs(ns.STAT_BLESSING_NAMES) do ns.BLESSING_NAMES[nm] = true end
+	for nm in pairs(ns.NON_STAT_BLESSING_NAMES) do ns.BLESSING_NAMES[nm] = true end
+
+	ns.PALADIN_AURA_LIST = {
+		S.AURA_RETRIBUTION,
+		S.AURA_SANCTITY,
+		S.AURA_DEVOTION,
+		S.AURA_CONCENTRATION,
+	}
+	ns.PALADIN_AURA_NAMES = {
+		[S.AURA_RETRIBUTION]   = true,
+		[S.AURA_SANCTITY]      = true,
+		[S.AURA_DEVOTION]      = true,
+		[S.AURA_CONCENTRATION] = true,
+		[S.AURA_SHADOW_RES]    = true,
+		[S.AURA_FROST_RES]     = true,
+		[S.AURA_FIRE_RES]      = true,
+	}
+
+	local healIds, healNames = {}, {}
+	for _, def in ipairs(ns.HEAL_SPELL_DEFS) do
+		local id, fallback = def[1], def[2]
+		healIds[id] = true
+		healNames[fallback] = true
+		local loc = ns.GetSpellNameByID(id)
+		if loc and loc ~= "" then healNames[loc] = true end
+	end
+	ns.HEAL_SPELL_IDS = healIds
+	ns.HEAL_SPELL_NAMES = healNames
+
+	local trinketNames = {}
+	for id in pairs(ns.PVP_TRINKET_SPELL_IDS) do
+		local loc = ns.GetSpellNameByID(id)
+		if loc and loc ~= "" then trinketNames[loc] = true end
+	end
+	ns.PVP_TRINKET_SPELL_NAMES = trinketNames
+
+	local exoTypes = { ["Undead"] = true, ["Demon"] = true }
+	if C_CreatureInfo and C_CreatureInfo.GetCreatureTypeInfo then
+		for _, typeID in ipairs({ 3, 6 }) do
+			local okT, info = pcall(C_CreatureInfo.GetCreatureTypeInfo, typeID)
+			if okT and type(info) == "table" and not ns.IsSecret(info) then
+				local okN, nm = pcall(function() return info.name end)
+				if okN and ns.IsReadable(nm) and type(nm) == "string" and nm ~= "" then
+					exoTypes[nm] = true
+				end
+			end
+		end
+	end
+	ns.EXORCISM_CREATURE_TYPES = exoTypes
+
+	ns.SEAL_PREFIX = ComputeSharedSpacePrefix(S.SEAL_RIGHT, S.SEAL_COMMAND)
+end
+
+function ns.SpellKeyForName(value)
+	if type(value) ~= "string" or value == "" then return nil end
+	if ns.SPELLS and ns.SPELLS[value] ~= nil then return value end
+	if ns.KEY_BY_NAME and ns.KEY_BY_NAME[value] then return ns.KEY_BY_NAME[value] end
+	if ns.KEY_BY_FALLBACK and ns.KEY_BY_FALLBACK[value] then return ns.KEY_BY_FALLBACK[value] end
+	return nil
+end
+
+function ns.ResolveSpellSetting(value, fallbackKey)
+	if type(value) == "string" and value ~= "" then
+		if ns.SPELLS and ns.SPELLS[value] then return ns.SPELLS[value] end
+		local key = (ns.KEY_BY_FALLBACK and ns.KEY_BY_FALLBACK[value]) or (ns.KEY_BY_NAME and ns.KEY_BY_NAME[value])
+		if key and ns.SPELLS and ns.SPELLS[key] then return ns.SPELLS[key] end
+		return value
+	end
+	return fallbackKey and ns.SPELLS and ns.SPELLS[fallbackKey] or nil
+end
+
+function ns.IsSealName(name)
+	if type(name) ~= "string" then return false end
+	if ns.SEAL_NAMES and ns.SEAL_NAMES[name] then return true end
+	return name:find("^Seal of ") ~= nil
+end
+
+function ns.IsGreaterBlessingName(name)
+	if type(name) ~= "string" then return false end
+	if ns.BASE_BLESSING_BY_GREATER and ns.BASE_BLESSING_BY_GREATER[name] ~= nil then return true end
+	return name:find("^Greater ") ~= nil
+end
+
+function ns.GetBaseBlessingName(name)
+	if type(name) ~= "string" then return nil end
+	if ns.BASE_BLESSING_BY_GREATER and ns.BASE_BLESSING_BY_GREATER[name] then
+		return ns.BASE_BLESSING_BY_GREATER[name]
+	end
+	return (name:gsub("^Greater ", ""))
+end
+
+function ns.GetGreaterBlessingName(baseName)
+	if type(baseName) ~= "string" then return nil end
+	if ns.GREATER_BLESSING_BY_BASE and ns.GREATER_BLESSING_BY_BASE[baseName] then
+		return ns.GREATER_BLESSING_BY_BASE[baseName]
+	end
+	return "Greater " .. baseName
+end
+
+function ns.IsBlessingName(name)
+	if type(name) ~= "string" then return false end
+	if ns.BLESSING_NAMES and ns.BLESSING_NAMES[name] then return true end
+	return name:find("^Blessing of ") ~= nil or name:find("^Greater Blessing of ") ~= nil
+end
+
+function ns.IsStatBlessingName(name)
+	if type(name) ~= "string" then return false end
+	if ns.NON_STAT_BLESSING_NAMES and ns.NON_STAT_BLESSING_NAMES[name] then return false end
+	if ns.STAT_BLESSING_NAMES and ns.STAT_BLESSING_NAMES[name] then return true end
+	return name:find("^Blessing of ") ~= nil or name:find("^Greater Blessing of ") ~= nil
+end
+
+function ns.IsAuraName(name)
+	if type(name) ~= "string" then return false end
+	if ns.PALADIN_AURA_NAMES and ns.PALADIN_AURA_NAMES[name] then return true end
+	return name:find(" Aura$") ~= nil
+end
+
+function ns.IsUndeadOrDemonCreatureType(creatureName, creatureTypeID)
+	if ns.IsReadable(creatureTypeID) and type(creatureTypeID) == "number" then
+		return creatureTypeID == 3 or creatureTypeID == 6
+	end
+	if ns.IsReadable(creatureName) and type(creatureName) == "string" and creatureName ~= "" then
+		return (ns.EXORCISM_CREATURE_TYPES and ns.EXORCISM_CREATURE_TYPES[creatureName] == true) or false
+	end
+	return nil
+end
+
+function ns.FormatShortSealName(sealName)
+	if type(sealName) ~= "string" then return "" end
+	local prefix = ns.SEAL_PREFIX
+	if type(prefix) == "string" and prefix ~= "" and sealName:sub(1, #prefix) == prefix then
+		return sealName:sub(#prefix + 1)
+	end
+	return (sealName:gsub("^Seal of ", ""))
+end
+
+ns.ResolveSpells()
 
 -------------------------------------------------------------------------------
 -- Saved variables
@@ -59,6 +400,7 @@ local DEFAULTS = {
 	manaSaver = true,     -- skip expensive openers when Consecration reports insufficient mana
 	suggestInterrupt = true, -- suggest Hammer of Justice when target casts an interruptible spell
 	facingAlert = true,      -- show FACE TARGET alert when melee/cast fails due to wrong facing
+	rangeAlert = true,       -- show OUT OF RANGE / RANGE! alert when target is too far away to hit
 	suggestBurst = true,     -- suggest Avenging Wrath / racials / on-use trinkets on worldboss
 	pvpEnabled = true,       -- PvP intelligence against hostile players / in Battlegrounds (zero effect on PvE)
 	pvpStunCombo = true,     -- HoJ -> Judgement of Command double-damage combo on players
@@ -95,7 +437,7 @@ local DEFAULTS = {
 	nameplateOffsetX = -4,       -- horizontal offset (px) from left edge of target nameplate
 	nameplateOffsetY = 0,        -- vertical offset (px) from target nameplate
 	clickToCast = true,          -- click the HUD icon to cast the recommendation (out of combat only)
-	schema = 6,
+	schema = 7,
 	twistWithoutTalent = false, -- twist below 40, as the sim video advises
 	bracketMode = "video",       -- "video" (3 brackets, per the deep dive) or "icy" (2)
 	bracketsIcy = false,         -- legacy mirror of bracketMode
@@ -108,9 +450,9 @@ local DEFAULTS = {
 	tooltipClassBorder = true,  -- class-colored mouseover tooltip border on players
 	position = { point = "BOTTOM", relativePoint = "BOTTOM", x = 0, y = 220 },
 	manual = {
-		sealA = "Seal of Command",
+		sealA = "SEAL_COMMAND",
 		stacksA = 3,
-		sealB = "Seal of Righteousness",
+		sealB = "SEAL_RIGHT",
 		stacksB = 1,
 	},
 }
@@ -177,10 +519,14 @@ ns:On("ADDON_LOADED", function(_, loadedName)
 	ns.IsPaladin = IsPlayerPaladin()
 	if not ns.IsPaladin then return end
 
+	ns.ResolveSpells()
+	local curLocale = (GetLocale and GetLocale()) or "enUS"
+
 	local isFresh = (RetPulseDB == nil)
 	RetPulseDB = RetPulseDB or {}
 	if isFresh then
 		RetPulseDB.schema = DEFAULTS.schema
+		RetPulseDB.locale = curLocale
 	else
 		local schema = RetPulseDB.schema or 1
 		if schema < 2 then
@@ -213,6 +559,53 @@ ns:On("ADDON_LOADED", function(_, loadedName)
 			RetPulseDB.weaponSpeedCache = {}
 			schema = 6
 		end
+		if schema < 7 then
+			if type(RetPulseDB.manual) == "table" then
+				local kA = ns.SpellKeyForName(RetPulseDB.manual.sealA)
+				if kA then RetPulseDB.manual.sealA = kA end
+				local kB = ns.SpellKeyForName(RetPulseDB.manual.sealB)
+				if kB then RetPulseDB.manual.sealB = kB end
+			end
+			if type(RetPulseDB.learnedCooldowns) == "table" then
+				local remapped = {}
+				for spellKeyOrName, cd in pairs(RetPulseDB.learnedCooldowns) do
+					local k = ns.KEY_BY_FALLBACK[spellKeyOrName] or ns.SpellKeyForName(spellKeyOrName)
+					local targetName = (k and ns.SPELLS[k]) or spellKeyOrName
+					remapped[targetName] = cd
+				end
+				RetPulseDB.learnedCooldowns = remapped
+			end
+			if type(RetPulseDB.lastOwnBlessing) == "table" and RetPulseDB.lastOwnBlessing.name then
+				local k = ns.SpellKeyForName(RetPulseDB.lastOwnBlessing.name)
+				if k then
+					RetPulseDB.lastOwnBlessing.key = k
+					RetPulseDB.lastOwnBlessing.name = ns.SPELLS[k]
+				end
+			end
+			schema = 7
+		end
+		if RetPulseDB.locale and RetPulseDB.locale ~= curLocale then
+			if type(RetPulseDB.learnedCooldowns) == "table" then
+				local remapped = {}
+				for spellName, cd in pairs(RetPulseDB.learnedCooldowns) do
+					local k = ns.SpellKeyForName(spellName)
+					if k and ns.SPELLS[k] then
+						remapped[ns.SPELLS[k]] = cd
+					end
+				end
+				RetPulseDB.learnedCooldowns = remapped
+			end
+			if type(RetPulseDB.lastOwnBlessing) == "table" then
+				local k = RetPulseDB.lastOwnBlessing.key or ns.SpellKeyForName(RetPulseDB.lastOwnBlessing.name)
+				if k and ns.SPELLS[k] then
+					RetPulseDB.lastOwnBlessing.key = k
+					RetPulseDB.lastOwnBlessing.name = ns.SPELLS[k]
+				else
+					RetPulseDB.lastOwnBlessing = nil
+				end
+			end
+		end
+		RetPulseDB.locale = curLocale
 		RetPulseDB.schema = schema
 	end
 	RetPulseDB = ns.ApplyDefaults(RetPulseDB, DEFAULTS)
@@ -226,6 +619,7 @@ end)
 
 ns:On("PLAYER_LOGIN", function()
 	if not ns.IsPaladin then return end
+	ns.ResolveSpells()
 	ns:InitModules("OnLogin", true)
 end)
 
@@ -394,7 +788,7 @@ function ns:HandleSlash(msg)
 		ns:RunDebug()
 		return
 	elseif cmd == "buffdebug" then
-		ns:RunBuffDebug()
+		ns:RunBuffDebug((rest or ""):lower())
 		return
 	end
 
@@ -672,21 +1066,113 @@ function ns:RunDebug()
 	ns:Print("|cff33ff99saved to RetPulseDB.debugLog|r. Type |cffffffff/reload|r to flush it to disk, then tell the agent it is ready.")
 end
 
-function ns:RunBuffDebug()
-	debugBuffer = {}
-	ns:Print("=== RetPulse buffdebug ===")
+function ns:RunBuffDebug(arg)
+	local tracker = ns:GetModule("CombatTracker")
+	if arg == "clear" then
+		if tracker then
+			tracker.buffEvents = {}
+			tracker.lastLoggedBuffSuggestKey = nil
+		end
+		if ns.db then
+			ns.db.buffDebugLog = nil
+			ns.db.buffDebugAt = nil
+		end
+		ns:Print("buffdebug log and events cleared.")
+		return
+	end
+
+	local stamp = date and date("%Y-%m-%d %H:%M:%S") or "?"
+	local log = { "=== RetPulse buffdebug @ " .. stamp .. " ===" }
+	local function add(line)
+		log[#log + 1] = tostring(line)
+	end
+
+	local summaryState = "secret=? bg=? otherPala=?"
+	local summaryDecisions = "unavailable"
+	local summaryTarget = "none"
+	local prevEventCount = (tracker and tracker.buffEvents) and #tracker.buffEvents or 0
+
+	local saved
+	if tracker then
+		saved = {
+			lastSuggestedBuffUnit = tracker.lastSuggestedBuffUnit,
+			lastSuggestedBuffGuid = tracker.lastSuggestedBuffGuid,
+			lastSuggestedBuffName = tracker.lastSuggestedBuffName,
+			lastSuggestedBuffSpell = tracker.lastSuggestedBuffSpell,
+			lastSuggestedBuffAt = tracker.lastSuggestedBuffAt,
+			lastSuggestedSelfBlessing = tracker.lastSuggestedSelfBlessing,
+			lastSuggestedSelfBlessingAt = tracker.lastSuggestedSelfBlessingAt,
+			targetBuffCovered = tracker.targetBuffCovered,
+			lastLoggedBuffSuggestKey = tracker.lastLoggedBuffSuggestKey,
+			eventCount = prevEventCount,
+		}
+	end
 
 	local ok, err = pcall(function()
-		local tracker = ns:GetModule("CombatTracker")
+		local now = GetTime()
 		local shouldSecret = C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret()
-		ns:Print("state:",
-			"ShouldAurasBeSecret=" .. ns.Safe(shouldSecret, "nil"),
-			"trackerSecret=" .. ns.Safe(tracker and tracker.aurasSecret, "nil"),
-			"bg=" .. ns.Safe(tracker and tracker:IsInBattleground(), "nil"),
-			"otherPala=" .. ns.Safe(tracker and tracker:HasOtherPaladinInGroup(), "nil"),
-			"inferredKings=" .. ns.Safe(tracker and tracker.inferredOtherKingsDuty, "nil"))
+		local inGroup = IsInGroup and ns.SafeBool(IsInGroup)
+		local inRaid = IsInRaid and ns.SafeBool(IsInRaid)
+		local members = GetNumGroupMembers and ns.Safe(GetNumGroupMembers(), "0") or "0"
+		local pref = (ns.db and ns.db.preferredBlessing) or "auto"
+		local remGroup = not (ns.db and ns.db.remindGroupBlessings == false)
+		local remAura = not (ns.db and ns.db.remindAura == false)
+		local warnRF = not (ns.db and ns.db.warnRighteousFury == false)
+		local otherPala = tracker and tracker:HasOtherPaladinInGroup()
+		local inBG = tracker and tracker:IsInBattleground()
 
-		for _, bName in ipairs({ ns.SPELLS.BLESSING_KINGS, ns.SPELLS.BLESSING_MIGHT, ns.SPELLS.BLESSING_WISDOM }) do
+		summaryState = string.format("secret=%s(tracker=%s) bg=%s group=%s(%s) otherPala=%s pref=%s",
+			ns.Safe(shouldSecret, "nil"),
+			ns.Safe(tracker and tracker.aurasSecret, "nil"),
+			ns.Safe(inBG, "nil"),
+			tostring(inGroup),
+			tostring(members),
+			ns.Safe(otherPala, "nil"),
+			tostring(pref))
+
+		add("[STATE]")
+		add(string.format("ShouldAurasBeSecret=%s trackerSecret=%s combat=%s group=%s raid=%s members=%s bg=%s otherPala=%s",
+			ns.Safe(shouldSecret, "nil"),
+			ns.Safe(tracker and tracker.aurasSecret, "nil"),
+			tostring(InCombatLockdown()),
+			tostring(inGroup),
+			tostring(inRaid),
+			tostring(members),
+			ns.Safe(inBG, "nil"),
+			ns.Safe(otherPala, "nil")))
+		add(string.format("pref=%s remindGroup=%s remindAura=%s warnRF=%s inferredKings=%s needsAfterDeath=%s auraScanValid=%s ownAura=%s",
+			tostring(pref),
+			tostring(remGroup),
+			tostring(remAura),
+			tostring(warnRF),
+			ns.Safe(tracker and tracker.inferredOtherKingsDuty, "nil"),
+			ns.Safe(tracker and tracker.needsBlessingAfterDeath, "nil"),
+			ns.Safe(tracker and tracker.auraScanValid, "nil"),
+			tostring(tracker and tracker:GetOwnActiveAuraName() or "none")))
+
+		if tracker then
+			local dSelf = tracker:GetMissingBlessing()
+			local dTarget, dTargetUnit, dTargetName = tracker:GetMissingTargetBlessing()
+			local dGroup, dGroupUnit, dGroupName = tracker:GetMissingGroupBlessing()
+			local dAura = tracker:GetMissingAura()
+			local dRF = tracker:GetThreatBuffWarning()
+			local function fmtSug(s, u, n)
+				if not s then return "none" end
+				if u then return string.format("%s@%s(%s)", tostring(s), tostring(u), tostring(n or "?")) end
+				return tostring(s)
+			end
+			summaryDecisions = string.format("self=%s target=%s group=%s aura=%s rf=%s",
+				fmtSug(dSelf),
+				fmtSug(dTarget, dTargetUnit, dTargetName),
+				fmtSug(dGroup, dGroupUnit, dGroupName),
+				fmtSug(dAura),
+				fmtSug(dRF))
+			add("[DECISIONS]")
+			add(summaryDecisions)
+		end
+
+		add("[SECRECY]")
+		for _, bName in ipairs(ns.STAT_BLESSING_LIST or {}) do
 			local sSecret = C_Secrets and C_Secrets.ShouldSpellAuraBeSecret and (function()
 				local okS, v = pcall(C_Secrets.ShouldSpellAuraBeSecret, bName)
 				return okS and ns.Safe(v, "nil") or "err"
@@ -695,94 +1181,126 @@ function ns:RunBuffDebug()
 				local okL, v = pcall(C_Secrets.GetSpellAuraSecrecy, bName)
 				return okL and ns.Safe(v, "nil") or "err"
 			end)() or "missing"
-			ns:Print("spell:", bName, "shouldSecret=" .. tostring(sSecret), "secrecy=" .. tostring(sLevel))
+			add(string.format("%s: shouldSecret=%s secrecy=%s", bName, tostring(sSecret), tostring(sLevel)))
 		end
 
-		if tracker and tracker.otherPaladinGroupBlessings then
-			local parts = {}
-			local now = GetTime()
-			for k, exp in pairs(tracker.otherPaladinGroupBlessings) do
-				parts[#parts + 1] = tostring(k) .. "=" .. string.format("%.0fs", (exp or 0) - now)
+		if tracker then
+			add("[TRACKER]")
+			local dutyParts = {}
+			for k, exp in pairs(tracker.otherPaladinGroupBlessings or {}) do
+				dutyParts[#dutyParts + 1] = string.format("%s=%.0fs", tostring(k), (exp or 0) - now)
 			end
-			ns:Print("groupDuty:", #parts > 0 and table.concat(parts, ", ") or "none")
-		end
+			add("groupDuty: " .. (#dutyParts > 0 and table.concat(dutyParts, ", ") or "none"))
 
-		if ns.SafeBool(UnitExists, "target") == true then
-			local rawName = ns.SafeUnitName("target")
-			local fullName = GetUnitName and (function()
-				local okU, u = pcall(GetUnitName, "target", true)
-				return okU and ns.Safe(u, "nil") or "err"
-			end)() or "missing"
-			local cls = ns.SafeUnitClass("target")
-			ns:Print("target:", "name=" .. tostring(rawName or "SECRET/nil"), "full=" .. tostring(fullName), "class=" .. tostring(cls or "SECRET/nil"))
-
-			if C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName then
-				local okK, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "target", ns.SPELLS.BLESSING_KINGS, "HELPFUL")
-				if not okK then
-					ns:Print("targetKingsByName:", "error:", tostring(aura))
-				elseif aura == nil then
-					ns:Print("targetKingsByName:", "nil")
-				elseif ns.IsSecret(aura) then
-					ns:Print("targetKingsByName:", "SECRET")
-				else
-					local fp = pcall(function() return aura.isFromPlayerOrPlayerPet end) and aura.isFromPlayerOrPlayerPet or nil
-					local su = pcall(function() return aura.sourceUnit end) and aura.sourceUnit or nil
-					ns:Print("targetKingsByName:", "hit",
-						"fromPlayer=" .. ns.Safe(fp, "nil"),
-						"sourceUnit=" .. ns.Safe(su, "nil"))
-				end
+			local sgParts = {}
+			for k, aName in pairs(tracker.otherSubgroupAuras or {}) do
+				sgParts[#sgParts + 1] = tostring(k) .. "=" .. tostring(aName)
 			end
+			add("otherSubgroupAuras: " .. (#sgParts > 0 and table.concat(sgParts, ", ") or "none"))
 
-			if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
-				local readableCount, secretCount, stoppedErr = 0, 0, nil
-				for i = 1, 40 do
-					local okI, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "target", i, "HELPFUL")
-					if not okI then
-						stoppedErr = tostring(aura)
-						break
-					end
-					if not aura then break end
-					if ns.IsSecret(aura) or ns.IsSecret(aura.name) then
-						secretCount = secretCount + 1
-					else
-						readableCount = readableCount + 1
+			local playerOtherAuraParts = {}
+			for aName, on in pairs(tracker.otherAurasOnPlayer or {}) do
+				if on then playerOtherAuraParts[#playerOtherAuraParts + 1] = tostring(aName) end
+			end
+			add("otherAurasOnPlayer: " .. (#playerOtherAuraParts > 0 and table.concat(playerOtherAuraParts, ", ") or "none"))
+
+			local otherClassParts = {}
+			for cls, tbl in pairs(tracker.otherBlessingsByClass or {}) do
+				if type(tbl) == "table" then
+					for bBase, exp in pairs(tbl) do
+						if exp and exp > now then
+							otherClassParts[#otherClassParts + 1] = string.format("%s:%s=%.0fs", tostring(cls), tostring(bBase), exp - now)
+						end
 					end
 				end
-				ns:Print("targetIndexScan:", "readable=" .. readableCount, "secret=" .. secretCount, "err=" .. tostring(stoppedErr or "none"))
+			end
+			add("otherBlessingsByClass: " .. (#otherClassParts > 0 and table.concat(otherClassParts, ", ") or "none"))
+
+			local castClassParts = {}
+			for cls, exp in pairs(tracker.castBuffedByClass or {}) do
+				if exp and exp > now then
+					local sp = tracker.castBuffedSpellByClass and tracker.castBuffedSpellByClass[cls]
+					castClassParts[#castClassParts + 1] = string.format("%s:%s=%.0fs", tostring(cls), tostring(sp or "?"), exp - now)
+				end
+			end
+			add("castBuffedByClass: " .. (#castClassParts > 0 and table.concat(castClassParts, ", ") or "none"))
+
+			add("[PLAYER]")
+			for _, line in ipairs(tracker:InspectUnitBuffs("player")) do
+				add(line)
 			end
 
-			if tracker and rawName then
-				local fullNorm, firstNorm = ns.SplitPlayerName(rawName)
-				local distinctFirst = (firstNorm and firstNorm ~= fullNorm) and firstNorm or nil
-				local guid = ns.SafeUnitGUID("target")
-				local cbFull = fullNorm and tracker.castBuffedByName and tracker.castBuffedByName[fullNorm]
-				local cbFirst = distinctFirst and tracker.castBuffedByName and tracker.castBuffedByName[distinctFirst]
-				local obFull = fullNorm and tracker.otherBlessingsByUnit and tracker.otherBlessingsByUnit[fullNorm]
-				local obFirst = distinctFirst and tracker.otherBlessingsByUnit and tracker.otherBlessingsByUnit[distinctFirst]
-				local obGuid = guid and tracker.otherBlessingsByUnit and tracker.otherBlessingsByUnit[guid]
-				ns:Print("targetTrack:",
-					"castFull=" .. tostring(cbFull ~= nil),
-					"castFirst=" .. tostring(cbFirst ~= nil),
-					"otherFull=" .. tostring(obFull ~= nil),
-					"otherFirst=" .. tostring(obFirst ~= nil),
-					"otherGuid=" .. tostring(obGuid ~= nil))
+			add("[TARGET]")
+			if ns.SafeBool(UnitExists, "target") == true then
+				local tLines = tracker:InspectUnitBuffs("target")
+				summaryTarget = tLines[1] or "present"
+				for _, line in ipairs(tLines) do
+					add(line)
+				end
+			else
+				add("none")
 			end
-		else
-			ns:Print("target:", "none")
+
+			add("[GROUP]")
+			local groupCount = 0
+			ns.ForEachGroupUnit(function(u)
+				if ns.SafeBool(UnitExists, u) == true then
+					groupCount = groupCount + 1
+					for _, line in ipairs(tracker:InspectUnitBuffs(u)) do
+						add(line)
+					end
+				end
+			end)
+			if groupCount == 0 then
+				add("solo / no other group units")
+			end
+
+			add("[EVENTS]")
+			local events = tracker.buffEvents
+			if events and saved.eventCount > 0 then
+				for i = 1, saved.eventCount do
+					if events[i] then add(events[i]) end
+				end
+			else
+				add("none")
+			end
 		end
 	end)
 
-	if not ok then
-		ns:Print("ERROR:", tostring(err))
+	if tracker and saved then
+		tracker.lastSuggestedBuffUnit = saved.lastSuggestedBuffUnit
+		tracker.lastSuggestedBuffGuid = saved.lastSuggestedBuffGuid
+		tracker.lastSuggestedBuffName = saved.lastSuggestedBuffName
+		tracker.lastSuggestedBuffSpell = saved.lastSuggestedBuffSpell
+		tracker.lastSuggestedBuffAt = saved.lastSuggestedBuffAt
+		tracker.lastSuggestedSelfBlessing = saved.lastSuggestedSelfBlessing
+		tracker.lastSuggestedSelfBlessingAt = saved.lastSuggestedSelfBlessingAt
+		tracker.targetBuffCovered = saved.targetBuffCovered
+		tracker.lastLoggedBuffSuggestKey = saved.lastLoggedBuffSuggestKey
+		if tracker.buffEvents then
+			while #tracker.buffEvents > saved.eventCount do
+				table.remove(tracker.buffEvents)
+			end
+		end
 	end
-	ns:Print("=== end ===")
+
+	if not ok then
+		add("ERROR: " .. tostring(err))
+	end
+	add("=== end ===")
 
 	local db = ns.db
 	if db then
-		db.debugLog = debugBuffer
-		db.debugAt = date("%Y-%m-%d %H:%M:%S")
+		db.buffDebugLog = log
+		db.buffDebugAt = stamp
+		db.debugLog = log
+		db.debugAt = stamp
 	end
-	debugBuffer = nil
 
-	ns:Print("|cff33ff99saved to RetPulseDB.debugLog|r. Type |cffffffff/reload|r to flush it to disk.")
+	ns:Print(string.format("=== RetPulse buffdebug (%d lines) ===", #log))
+	ns:Print("state:", summaryState)
+	ns:Print("decisions:", summaryDecisions)
+	ns:Print("target:", summaryTarget)
+	ns:Print("events logged:", tostring(prevEventCount))
+	ns:Print("|cff33ff99saved to RetPulseDB.buffDebugLog|r. Type |cffffffff/reload|r to flush it to disk. ('/rp buffdebug clear' to reset events)")
 end

@@ -218,12 +218,22 @@ end
 -------------------------------------------------------------------------------
 function ns.GetSpellNameByID(spellID)
 	if type(spellID) ~= "number" or ns.IsSecret(spellID) then return nil end
-	if not C_Spell or not C_Spell.GetSpellInfo then return nil end
-	local ok, info = pcall(C_Spell.GetSpellInfo, spellID)
-	if not ok or type(info) ~= "table" then return nil end
-	local name = info.name
-	if type(name) ~= "string" or ns.IsSecret(name) then return nil end
-	return name
+	if C_Spell and C_Spell.GetSpellInfo then
+		local ok, info = pcall(C_Spell.GetSpellInfo, spellID)
+		if ok and type(info) == "table" then
+			local name = info.name
+			if type(name) == "string" and name ~= "" and not ns.IsSecret(name) then
+				return name
+			end
+		end
+	end
+	if C_Spell and C_Spell.GetSpellName then
+		local ok, name = pcall(C_Spell.GetSpellName, spellID)
+		if ok and type(name) == "string" and name ~= "" and not ns.IsSecret(name) then
+			return name
+		end
+	end
+	return nil
 end
 
 -- Resolves by name so every spell rank counts as known.
@@ -273,7 +283,16 @@ end
 
 -- True only for actual player Seal buff casts, never triggered melee proc casts.
 function ns.IsSealBuffCast(spellID, name)
-	if type(name) ~= "string" or name:find("^Seal of ") == nil then return false end
+	if type(name) ~= "string" or name == "" then return false end
+	local isSeal
+	if type(ns.IsSealName) == "function" then
+		isSeal = ns.IsSealName(name)
+	elseif type(ns.SEAL_NAMES) == "table" and next(ns.SEAL_NAMES) ~= nil then
+		isSeal = (ns.SEAL_NAMES[name] == true)
+	else
+		isSeal = (name:find("^Seal of ") ~= nil)
+	end
+	if not isSeal then return false end
 	return ns.IsPlayerSpellCast(spellID, name)
 end
 

@@ -141,6 +141,9 @@ function UI:OnLogin()
 	ns:On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit)
 		if unit == "player" and not InCombatLockdown() then self:Refresh() end
 	end)
+	ns:On("PLAYER_SWING_RANGE_UPDATE", function()
+		self:Refresh()
+	end)
 	ns:On("PLAYER_ENTERING_WORLD", function()
 		self.consecutiveErrors = 0
 		self:Refresh()
@@ -1119,6 +1122,14 @@ function UI:RefreshInner()
 	local passiveStatus = (current == nil and displayName ~= nil)
 
 	local notFacing = tracker and tracker.IsNotFacing and tracker:IsNotFacing() or false
+	local outOfRange, rangeReason = false, nil
+	if tracker and tracker.IsOutOfRange then
+		outOfRange, rangeReason = tracker:IsOutOfRange(queue.currentInRange, inCombat)
+	end
+	if outOfRange and rangeReason == "melee"
+		and (queue.currentPvpLabel == "FINISH!" or queue.currentPvpLabel == "GAP CLOSE") then
+		outOfRange, rangeReason = false, nil
+	end
 
 	if dispelSpell and current == dispelSpell then
 		statusText = "DISPEL: " .. ClassColoredName(dispelUnit, dispelName or dispelUnit)
@@ -1138,6 +1149,9 @@ function UI:RefreshInner()
 	elseif notFacing then
 		statusText = "FACE TARGET"
 		statusColor = { 1.0, 0.28, 0.22 }
+	elseif outOfRange and rangeReason == "spell" then
+		statusText = "OUT OF RANGE"
+		statusColor = { 1.0, 0.28, 0.22 }
 	elseif queue.currentTargetImmune then
 		statusText = "IMMUNE!"
 		statusColor = { 1.0, 0.55, 0.20 }
@@ -1150,6 +1164,9 @@ function UI:RefreshInner()
 	elseif queue.currentOffTargetAlert then
 		statusText = "OFF-KICK: " .. tostring(queue.currentOffTargetAlert.caster or "Caster")
 		statusColor = { 0.35, 0.85, 1.0 }
+	elseif outOfRange and rangeReason == "melee" then
+		statusText = "MOVE CLOSER"
+		statusColor = OOR
 	elseif ready then
 		statusText = "SWAP NOW"
 		statusColor = READY
@@ -1180,7 +1197,8 @@ function UI:RefreshInner()
 			statusColor = { 0.45, 0.85, 0.55 }
 		end
 	elseif activeSeal and sealLeft then
-		statusText = string.format("%s  %s", activeSeal:gsub("^Seal of ", ""), Fmt(sealLeft))
+		local shortSeal = ns.FormatShortSealName and ns.FormatShortSealName(activeSeal) or activeSeal:gsub("^Seal of ", "")
+		statusText = string.format("%s  %s", shortSeal, Fmt(sealLeft))
 		statusColor = MUTED
 	end
 
@@ -1205,6 +1223,8 @@ function UI:RefreshInner()
 	self.mainIcon:SetAlpha(iconAlpha)
 	if queue.currentNoMana then
 		self.mainIcon:SetVertexColor(0.50, 0.70, 1.0, 1)
+	elseif queue.currentInRange == false then
+		self.mainIcon:SetVertexColor(1.0, 0.45, 0.40, 1)
 	else
 		self.mainIcon:SetVertexColor(1, 1, 1, 1)
 	end
@@ -1276,6 +1296,8 @@ function UI:RefreshInner()
 		self.npMainIcon:SetAlpha(iconAlpha)
 		if queue.currentNoMana then
 			self.npMainIcon:SetVertexColor(0.50, 0.70, 1.0, 1)
+		elseif queue.currentInRange == false then
+			self.npMainIcon:SetVertexColor(1.0, 0.45, 0.40, 1)
 		else
 			self.npMainIcon:SetVertexColor(1, 1, 1, 1)
 		end
@@ -1322,6 +1344,10 @@ function UI:RefreshInner()
 				self.npFaceTag:SetText("FACE!")
 				self.npFaceTag:SetTextColor(1.0, 0.25, 0.20, 1.0)
 				self.npFaceTag:Show()
+			elseif outOfRange and rangeReason == "spell" then
+				self.npFaceTag:SetText("RANGE!")
+				self.npFaceTag:SetTextColor(1.0, 0.25, 0.20, 1.0)
+				self.npFaceTag:Show()
 			elseif queue.currentTargetImmune then
 				self.npFaceTag:SetText("IMMUNE!")
 				self.npFaceTag:SetTextColor(1.0, 0.55, 0.20, 1.0)
@@ -1329,6 +1355,10 @@ function UI:RefreshInner()
 			elseif queue.currentOffTargetAlert then
 				self.npFaceTag:SetText("OFF-KICK!")
 				self.npFaceTag:SetTextColor(0.35, 0.85, 1.0, 1.0)
+				self.npFaceTag:Show()
+			elseif outOfRange and rangeReason == "melee" then
+				self.npFaceTag:SetText("MOVE IN")
+				self.npFaceTag:SetTextColor(OOR[1], OOR[2], OOR[3], 1.0)
 				self.npFaceTag:Show()
 			else
 				self.npFaceTag:Hide()
@@ -1338,12 +1368,16 @@ function UI:RefreshInner()
 		local borderCol = GOLD
 		if notFacing then
 			borderCol = { 1.0, 0.28, 0.22 }
+		elseif outOfRange and rangeReason == "spell" then
+			borderCol = { 1.0, 0.28, 0.22 }
 		elseif queue.currentTargetImmune then
 			borderCol = { 1.0, 0.55, 0.20 }
 		elseif queue.currentIsInterrupt or warnSeal then
 			borderCol = WARN
 		elseif queue.currentOffTargetAlert then
 			borderCol = { 0.35, 0.85, 1.0 }
+		elseif outOfRange and rangeReason == "melee" then
+			borderCol = OOR
 		elseif queue.currentIsPvp then
 			borderCol = { 1.0, 0.35, 0.65 }
 		elseif queue.currentIsBurst then
@@ -1439,10 +1473,15 @@ function UI:RefreshInner()
 	self.lastEchoes = echoes
 
 	local phase = math.abs(math.sin(GetTime() * 4))
-	local visualState = ready and "ready" or (warnSeal and "warn" or "idle")
+	local visualState = (notFacing or outOfRange) and "alert"
+		or (ready and "ready" or (warnSeal and "warn" or "idle"))
 	if self.lastVisualState ~= visualState then
 		self.lastVisualState = visualState
-		if visualState == "ready" then
+		if visualState == "alert" then
+			self.frame:SetBackdropBorderColor(1.0, 0.28, 0.22, 0.90)
+			self.accent:SetColorTexture(1.0, 0.28, 0.22, 0.95)
+			self.mainBorder:SetColorTexture(1.0, 0.28, 0.22, 0.95)
+		elseif visualState == "ready" then
 			self.frame:SetBackdropBorderColor(READY[1], READY[2], READY[3], 0.85)
 			self.accent:SetColorTexture(READY[1], READY[2], READY[3], 0.95)
 			self.mainBorder:SetColorTexture(READY[1], READY[2], READY[3], 0.95)
@@ -1457,7 +1496,9 @@ function UI:RefreshInner()
 		end
 	end
 
-	if visualState == "ready" then
+	if visualState == "alert" then
+		self.glow:SetVertexColor(1.0, 0.28, 0.22, 0.14 + 0.22 * phase)
+	elseif visualState == "ready" then
 		self.glow:SetVertexColor(READY[1], READY[2], READY[3], 0.16 + 0.24 * phase)
 	elseif visualState == "warn" then
 		self.glow:SetVertexColor(1.0, 0.45, 0.15, 0.10 + 0.18 * phase)

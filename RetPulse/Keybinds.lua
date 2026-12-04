@@ -17,6 +17,27 @@ local BAR_BINDINGS = {
 	{ start = 169, stop = 180, prefix = "MULTIACTIONBAR7BUTTON" },
 }
 
+local function TruncateUTF8(str, maxChars)
+	local i, n, len = 1, 0, #str
+	while i <= len and n < maxChars do
+		local b = str:byte(i)
+		if b < 0x80 then
+			i = i + 1
+		elseif b < 0xE0 then
+			i = i + 2
+		elseif b < 0xF0 then
+			i = i + 3
+		else
+			i = i + 4
+		end
+		n = n + 1
+	end
+	if i <= len then
+		return str:sub(1, i - 1)
+	end
+	return str
+end
+
 local function FormatKey(key)
 	if type(key) ~= "string" or key == "" then return nil end
 
@@ -38,7 +59,7 @@ local function FormatKey(key)
 	text = text:gsub("DELETE", "DEL")
 
 	if #text > 4 then
-		text = text:sub(1, 4)
+		text = TruncateUTF8(text, 4)
 	end
 	return text
 end

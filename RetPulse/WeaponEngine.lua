@@ -29,7 +29,8 @@ local function ParseSpeedFromText(text)
 	local speedLabel = (type(SPEED) == "string" and not ns.IsSecret(SPEED) and SPEED ~= "") and SPEED or nil
 	local raw
 	if speedLabel then
-		raw = text:match(speedLabel .. "%s+(%d+[%.%,]%d+)")
+		local escaped = speedLabel:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+		raw = text:match(escaped .. "[^%d]*(%d+[%.%,]%d+)")
 	end
 	if not raw then
 		raw = text:match("[Ss]peed%s+(%d+[%.%,]%d+)")
@@ -201,37 +202,47 @@ end
 
 -- Seal pairs by weapon speed, from the Unsealed Wrath simulations.
 -- Every pair is "build N in the primary seal, detonate with 1 in the secondary".
-local ROTATIONS = {
-	fast   = { primary = ns.SPELLS.SEAL_RIGHT, primaryStacks = 3,
-	           secondary = ns.SPELLS.SEAL_FURY, secondaryStacks = 1 },
-	medium = { primary = ns.SPELLS.SEAL_RIGHT, primaryStacks = 2,
-	           secondary = ns.SPELLS.SEAL_COMMAND, secondaryStacks = 1 },
-	slow   = { primary = ns.SPELLS.SEAL_COMMAND, primaryStacks = 3,
-	           secondary = ns.SPELLS.SEAL_RIGHT, secondaryStacks = 1 },
-}
+local ROTATIONS, SINGLE_SEAL, FALLBACK
+local cachedSpellsVersion
 
--- Single-seal selections when Unsealed Wrath is not learned (e.g. Level 20-39
--- leveling with Seal of Command, or Level 60 non-Unsealed-Wrath / Holy Shock).
-local SINGLE_SEAL = {
-	right   = { primary = ns.SPELLS.SEAL_RIGHT, primaryStacks = 3,
-	            secondary = nil, secondaryStacks = 1 },
-	command = { primary = ns.SPELLS.SEAL_COMMAND, primaryStacks = 3,
-	            secondary = nil, secondaryStacks = 1 },
-}
-
-local FALLBACK = ROTATIONS.fast
+local function EnsureRotationTables()
+	if cachedSpellsVersion == ns.spellsVersion and ROTATIONS then
+		return ROTATIONS, SINGLE_SEAL, FALLBACK
+	end
+	cachedSpellsVersion = ns.spellsVersion
+	local S = ns.SPELLS
+	ROTATIONS = {
+		fast   = { primary = S.SEAL_RIGHT, primaryStacks = 3,
+		           secondary = S.SEAL_FURY, secondaryStacks = 1 },
+		medium = { primary = S.SEAL_RIGHT, primaryStacks = 2,
+		           secondary = S.SEAL_COMMAND, secondaryStacks = 1 },
+		slow   = { primary = S.SEAL_COMMAND, primaryStacks = 3,
+		           secondary = S.SEAL_RIGHT, secondaryStacks = 1 },
+	}
+	-- Single-seal selections when Unsealed Wrath is not learned (e.g. Level 20-39
+	-- leveling with Seal of Command, or Level 60 non-Unsealed-Wrath / Holy Shock).
+	SINGLE_SEAL = {
+		right   = { primary = S.SEAL_RIGHT, primaryStacks = 3,
+		            secondary = nil, secondaryStacks = 1 },
+		command = { primary = S.SEAL_COMMAND, primaryStacks = 3,
+		            secondary = nil, secondaryStacks = 1 },
+	}
+	FALLBACK = ROTATIONS.fast
+	return ROTATIONS, SINGLE_SEAL, FALLBACK
+end
 
 function WeaponEngine:HasSealOfCommand()
 	return self.hasSealOfCommand == true
 end
 
 function WeaponEngine:GetRotation()
+	local rotations, singleSeal, fallback = EnsureRotationTables()
 	local hasUW = (self.hasUnsealedWrath == true) or (ns.db and ns.db.twistWithoutTalent == true)
 
 	-- Without Seal of Command (levels 1-19 or untalented), Righteousness is primary
 	-- (and if Unsealed Wrath / twistWithoutTalent is active, twists with Fury).
 	if not self:HasSealOfCommand() then
-		return hasUW and FALLBACK or SINGLE_SEAL.right
+		return hasUW and fallback or singleSeal.right
 	end
 
 	-- With Seal of Command but WITHOUT Unsealed Wrath (levels 20-39 leveling or
@@ -241,12 +252,12 @@ function WeaponEngine:GetRotation()
 	local bracket = self:GetBracket()
 	if not hasUW then
 		if bracket == "fast" then
-			return SINGLE_SEAL.right
+			return singleSeal.right
 		end
-		return SINGLE_SEAL.command
+		return singleSeal.command
 	end
 
-	return ROTATIONS[bracket] or FALLBACK
+	return rotations[bracket] or fallback
 end
 
 function WeaponEngine:DebugLine()

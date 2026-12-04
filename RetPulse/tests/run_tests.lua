@@ -102,6 +102,11 @@ local function CreateEnv(opts)
 	spellById[59752] = "Every Man for Himself"
 	spellById[31884] = "Avenging Wrath"
 	spellById[20164] = "Seal of Justice"
+	if opts.spellById then
+		for id, nm in pairs(opts.spellById) do
+			spellById[id] = nm
+		end
+	end
 
 	local registeredFrames = {}
 	local timers = {}
@@ -219,6 +224,7 @@ local function CreateEnv(opts)
 	function env.strtrim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 	function env.date() return "2026-11-22 02:00:00" end
 	function env.GetTime() return now end
+	function env.GetLocale() return opts.locale or "enUS" end
 	function env.time() return math.floor(now) end
 	function env.GetBuildInfo() return "1.60.1", "70938", "Nov 12 2026", 16001 end
 	function env.InCombatLockdown() return inCombat end
@@ -379,7 +385,20 @@ local function CreateEnv(opts)
 	}
 	local targetClassification = opts.targetClassification or "normal"
 	local targetCastName, targetCastNotInt = nil, false
-	function env.UnitCreatureType() return targetExists and targetType or nil end
+	function env.UnitCreatureType()
+		if not targetExists then return nil end
+		if opts.targetTypeID ~= nil then return targetType, opts.targetTypeID end
+		return targetType
+	end
+	if opts.creatureTypes then
+		env.C_CreatureInfo = {
+			GetCreatureTypeInfo = function(id)
+				local nm = opts.creatureTypes[id]
+				if nm then return { id = id, name = nm } end
+				return nil
+			end,
+		}
+	end
 	function env.UnitClassification() return targetClassification end
 	function env.UnitCastingInfo(u)
 		if u == "target" and targetCastName then
@@ -421,6 +440,7 @@ local function CreateEnv(opts)
 				return { name = idOrName, spellID = knownSpells[idOrName] or 0 }
 			end
 		end,
+		GetSpellName = function(id) return spellById[id] end,
 		GetSpellTexture = function(name) return name and ("tex:" .. name) or nil end,
 		IsSpellUsable = function(name)
 			local noMana = opts.noManaSpells and opts.noManaSpells[name] == true or false
@@ -3714,7 +3734,7 @@ Test("79. Seal of the Crusader on login/reload never corrupts weaponSpeedCache (
 		},
 	})
 	local engine = c.ns:GetModule("WeaponEngine")
-	AssertEq(c.ns.db.schema, 6, "DB schema must migrate to 6")
+	AssertEq(c.ns.db.schema, 7, "DB schema must migrate to 7")
 	AssertEq(engine.weaponSpeed, 2.3, "WeaponEngine must detect Seal of the Crusader on login before CombatTracker:OnLogin and restore 2.30s")
 	AssertEq(c.ns.db.weaponSpeedCache[5322], nil, "Crusader-estimated speed must not overwrite clean cache")
 
@@ -5179,6 +5199,659 @@ Test("99. Rotational proc IDs do not pollute GCD/CD/learnedCooldowns, and GLOW_S
 	c.Fire("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", 24275)
 	local howRem = pq:GetRemaining("Hammer of Wrath")
 	Assert(howRem and howRem > 5.0, "Same-tick GLOW_SHOW echo must not wipe Hammer of Wrath CD, got " .. tostring(howRem))
+end)
+
+Test("100. /rp buffdebug logs player, target, all party members, secrecy, decisions, and buffEvents ring buffer", function()
+	local partyAuras = {
+		party1 = { { name = "Devotion Aura", spellId = 465, sourceUnit = "party1", expirationTime = 0 } },
+		party2 = { { name = "Blessing of Kings", spellId = 20217, sourceUnit = "party1", expirationTime = 4600 } },
+	}
+	local partyClasses = { party1 = "PALADIN", party2 = "MAGE" }
+	local partyNames = { party1 = "Uther", party2 = "Jaina" }
+	local partyGuids = { player = "Player-1", party1 = "Player-2", party2 = "Player-3" }
+
+	local c = CreateEnv({
+		inCombat = false,
+		targetExists = true,
+		knownSpells = {
+			["Blessing of Kings"] = 20217,
+			["Blessing of Might"] = 19740,
+			["Blessing of Wisdom"] = 19742,
+			["Retribution Aura"] = 7294,
+			["Devotion Aura"] = 465,
+			["Seal of Righteousness"] = 20288,
+		},
+		playerAuras = {
+			{ name = "Blessing of Kings", spellId = 20217, sourceUnit = "party1", isFromPlayerOrPlayerPet = false, expirationTime = 4600 },
+			{ name = "Retribution Aura", spellId = 7294, sourceUnit = "player", expirationTime = 0 },
+		},
+	})
+	c.env.IsInGroup = function() return true end
+	c.env.IsInRaid = function() return false end
+	c.env.GetNumGroupMembers = function() return 3 end
+	c.env.UnitExists = function(u)
+		if u == "player" then return true end
+		if u == "target" or u == "party1target" then return true end
+		return partyAuras[u] ~= nil
+	end
+	c.env.UnitIsConnected = function() return true end
+	c.env.UnitIsVisible = function() return true end
+	c.env.UnitInPhase = function() return true end
+	c.env.UnitIsDeadOrGhost = function() return false end
+	c.env.UnitIsPlayer = function() return true end
+	c.env.UnitCanAttack = function() return false end
+	c.env.UnitIsFriend = function() return true end
+	c.env.UnitIsUnit = function(a, b)
+		if (a == "target" or a == "party1target") and b == "party2" then return true end
+		if a == "party2" and (b == "target" or b == "party1target") then return true end
+		return a == b
+	end
+	c.env.UnitClass = function(u)
+		if u == "target" or u == "party1target" then return "MAGE", "MAGE" end
+		if u == "player" then return "PALADIN", "PALADIN" end
+		local cls = partyClasses[u] or "PALADIN"
+		return cls, cls
+	end
+	c.env.UnitName = function(u)
+		if u == "player" then return "Arthas" end
+		if u == "target" or u == "party1target" then return "Jaina" end
+		return partyNames[u] or u
+	end
+	c.env.UnitGUID = function(u)
+		if u == "target" or u == "party1target" then return partyGuids.party2 end
+		return partyGuids[u]
+	end
+	c.env.UnitPowerType = function(u) return (u == "party2" or u == "target") and 0 or 0 end
+	c.env.C_Spell.IsSpellInRange = function(_, u) return u == "party1" or u == "party2" or u == "target" end
+	c.env.C_UnitAuras.GetAuraDataByIndex = function(u, idx)
+		if u == "player" then
+			return (idx == 1 and { name = "Blessing of Kings", spellId = 20217, sourceUnit = "party1", isFromPlayerOrPlayerPet = false, expirationTime = 4600 })
+				or (idx == 2 and { name = "Retribution Aura", spellId = 7294, sourceUnit = "player", expirationTime = 0 })
+				or nil
+		end
+		if u == "target" then u = "party2" end
+		return partyAuras[u] and partyAuras[u][idx] or nil
+	end
+	c.env.C_Secrets = {
+		ShouldAurasBeSecret = function() return false end,
+		ShouldSpellAuraBeSecret = function() return false end,
+		GetSpellAuraSecrecy = function() return 0 end,
+	}
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	tracker.lastSuggestedBuffUnit = "party99"
+	tracker.lastSuggestedBuffSpell = "Blessing of Sanctuary"
+	tracker.targetBuffCovered = false
+
+	c.Advance(1.0)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "party1", "oc1", 20217) -- Uther casts Kings on party1target (Jaina)
+	c.Advance(0.5)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc1", 19742) -- Player casts Wisdom on target (Jaina)
+
+	local preEventCount = #tracker.buffEvents
+	Assert(preEventCount >= 3, "Expected GROUPCAST, OTHERBLESS, and SELFCAST in buffEvents, got " .. tostring(preEventCount))
+
+	c.ns:HandleSlash("buffdebug")
+
+	Assert(type(c.ns.db.buffDebugLog) == "table" and #c.ns.db.buffDebugLog > 10, "buffDebugLog should contain structured dump lines")
+	AssertEq(c.ns.db.debugLog, c.ns.db.buffDebugLog, "debugLog mirrors buffDebugLog")
+	AssertEq(tracker.lastSuggestedBuffUnit, "party99", "buffdebug must not mutate lastSuggestedBuffUnit")
+	AssertEq(tracker.lastSuggestedBuffSpell, "Blessing of Sanctuary", "buffdebug must not mutate lastSuggestedBuffSpell")
+	AssertEq(tracker.targetBuffCovered, false, "buffdebug must not mutate targetBuffCovered")
+	AssertEq(#tracker.buffEvents, preEventCount, "buffdebug must not append inspection suggestions to buffEvents")
+
+	local joined = table.concat(c.ns.db.buffDebugLog, "\n")
+	for _, needle in ipairs({
+		"%[STATE%]",
+		"%[DECISIONS%]",
+		"%[SECRECY%]",
+		"%[TRACKER%]",
+		"%[PLAYER%]",
+		"%[TARGET%]",
+		"%[GROUP%]",
+		"%[EVENTS%]",
+		"party1:",
+		"party2:",
+		"Uther",
+		"Jaina",
+		"GROUPCAST",
+		"OTHERBLESS",
+		"SELFCAST",
+	}) do
+		Assert(joined:find(needle) ~= nil, "buffDebugLog missing expected section/token: " .. needle)
+	end
+
+	c.ns:HandleSlash("buffdebug clear")
+	AssertEq(#tracker.buffEvents, 0, "buffdebug clear empties buffEvents")
+	AssertEq(c.ns.db.buffDebugLog, nil, "buffdebug clear clears RetPulseDB.buffDebugLog")
+	AssertEq(c.ns.db.buffDebugAt, nil, "buffdebug clear clears RetPulseDB.buffDebugAt")
+end)
+
+Test("101. Out-of-range alert: spell OOR, melee swing OOR, UI_ERROR_MESSAGE, fallback, PvP snipe, and settings toggle", function()
+	-- 1. Recommended spell out of range (currentInRange == false)
+	local c = CreateEnv({
+		inCombat = true,
+		swingInRange = false,
+		knownSpells = {
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+			["Seal of Righteousness"] = 20288,
+			["Hammer of Wrath"] = 24275,
+		},
+		usableSpells = {
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+			["Seal of Righteousness"] = true,
+		},
+		inRangeSpells = {
+			["Judgement"] = false,
+			["Holy Strike"] = false,
+			["Hammer of Wrath"] = true,
+		},
+	})
+	local tracker = c.ns:GetModule("CombatTracker")
+	local pq = c.ns:GetModule("PriorityQueue")
+	local ui = c.ns:GetModule("UI")
+
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s1", 20288)
+	c.Advance(1.6)
+	pq:Evaluate()
+	AssertEq(pq.currentInRange, false, "Spell OOR test expects currentInRange=false")
+	local isOor, reason = tracker:IsOutOfRange(pq.currentInRange, true)
+	AssertEq(isOor, true, "IsOutOfRange returns true when currentInRange is false")
+	AssertEq(reason, "spell", "IsOutOfRange reason must be 'spell'")
+
+	ui:Refresh()
+	AssertEq(ui.status:GetText(), "OUT OF RANGE", "Classic HUD must show OUT OF RANGE when spell is out of range")
+	AssertEq(ui.lastVisualState, "alert", "Classic HUD visualState must switch to alert")
+	Assert(ui.mainIcon._vc ~= nil and ui.mainIcon._vc[1] == 1.0 and ui.mainIcon._vc[2] == 0.45,
+		"Classic HUD icon must be red-tinted when spell is out of range")
+
+	-- Nameplate mode shows RANGE! and tints npMainIcon
+	local plate = { IsForbidden = function() return false end, IsVisible = function() return true end, SetPoint = function() end }
+	c.env.C_NamePlate.GetNamePlateForUnit = function() return plate end
+	c.ns.db.nameplateMode = true
+	ui:Refresh()
+	AssertEq(ui.npFaceTag:IsShown(), true, "Nameplate badge must show when spell is out of range")
+	AssertEq(ui.npFaceTag:GetText(), "RANGE!", "Nameplate badge must show RANGE!")
+	Assert(ui.npMainIcon._vc ~= nil and ui.npMainIcon._vc[1] == 1.0 and ui.npMainIcon._vc[2] == 0.45,
+		"Nameplate icon must be red-tinted when spell is out of range")
+
+	-- 2. Melee swing out of range while recommended spell IS in range (Judgement at ~8yd)
+	c.ns.db.nameplateMode = false
+	c.env.C_Spell.IsSpellInRange = function(name)
+		if name == "Judgement" or name == "Hammer of Wrath" then return true end
+		return false
+	end
+	c.Fire("PLAYER_SWING_RANGE_UPDATE", 0, false, true)
+	pq:Evaluate()
+	local isMeleeOor, meleeReason = tracker:IsOutOfRange(pq.currentInRange, true)
+	AssertEq(isMeleeOor, true, "Melee swing OOR while spell in range must flag IsOutOfRange")
+	AssertEq(meleeReason, "melee", "Melee swing OOR reason must be 'melee'")
+	ui:Refresh()
+	AssertEq(ui.status:GetText(), "MOVE CLOSER", "Classic HUD must show MOVE CLOSER when out of melee range")
+	Assert(ui.mainIcon._vc ~= nil and ui.mainIcon._vc[1] == 1 and ui.mainIcon._vc[2] == 1 and ui.mainIcon._vc[3] == 1,
+		"Castable ranged spell must keep white icon tint during MOVE CLOSER")
+
+	c.ns.db.nameplateMode = true
+	ui:Refresh()
+	AssertEq(ui.npFaceTag:IsShown(), true, "Nameplate badge must show MOVE IN when out of melee range")
+	AssertEq(ui.npFaceTag:GetText(), "MOVE IN", "Nameplate badge must show MOVE IN")
+
+	c.Fire("PLAYER_SWING_RANGE_UPDATE", 0, true, true)
+	AssertEq(ui.npFaceTag:IsShown(), false, "PLAYER_SWING_RANGE_UPDATE(true, true) must clear MOVE IN immediately")
+
+	-- 3. UI_ERROR_MESSAGE range error activates OUT OF RANGE / RANGE! and clears on cast / target change / 2s timeout
+	c.ns.db.nameplateMode = false
+	c.env.C_Spell.IsSpellInRange = function() return true end
+	c.Fire("UI_ERROR_MESSAGE", 1, "You are too far away!")
+	local errOor, errReason = tracker:IsOutOfRange(true, true)
+	AssertEq(errOor, true, "UI_ERROR_MESSAGE range error must activate IsOutOfRange")
+	AssertEq(errReason, "spell", "UI_ERROR_MESSAGE range error reason must be 'spell'")
+	ui:Refresh()
+	AssertEq(ui.status:GetText(), "OUT OF RANGE", "UI_ERROR_MESSAGE range error must show OUT OF RANGE on HUD")
+
+	-- FACE TARGET takes priority over OUT OF RANGE when both are active
+	c.Fire("UI_ERROR_MESSAGE", 1, "You are facing the wrong way!")
+	ui:Refresh()
+	AssertEq(ui.status:GetText(), "FACE TARGET", "FACE TARGET must take priority over OUT OF RANGE")
+	c.ns.db.nameplateMode = true
+	ui:Refresh()
+	AssertEq(ui.npFaceTag:GetText(), "FACE!", "Nameplate FACE! must take priority over RANGE!")
+
+	-- Successful cast clears both facing and range alerts
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j1", 20271)
+	ui:Refresh()
+	AssertEq(ui.npFaceTag:IsShown(), false, "Successful cast must clear both FACE! and RANGE! alerts")
+
+	-- 2s timeout clears UI_ERROR_MESSAGE range alert
+	c.Fire("UI_ERROR_MESSAGE", 1, "Out of range.")
+	AssertEq(tracker:IsOutOfRange(true, true), true, "Range error alert active before 2s timeout")
+	c.Advance(2.1)
+	AssertEq(tracker:IsOutOfRange(true, true), false, "Range error alert must expire after 2 seconds")
+
+	-- Friendly/dead target must not trigger UI_ERROR_MESSAGE range alert
+	local origCanAttack = c.env.UnitCanAttack
+	c.env.UnitCanAttack = function() return false end
+	c.Fire("UI_ERROR_MESSAGE", 1, "Out of range.")
+	AssertEq(tracker:IsOutOfRange(true, true), false, "Friendly target must not trigger range alert")
+	c.env.UnitCanAttack = origCanAttack
+
+	-- 4. IsInSwingRange falls back to Holy Strike range when C_SwingTimer returns nil
+	local c2 = CreateEnv({
+		inCombat = true,
+		inRangeSpells = { ["Holy Strike"] = false, ["Judgement"] = true },
+	})
+	c2.env.C_SwingTimer.IsTargetWithinSwingRange = function() return nil end
+	local t2 = c2.ns:GetModule("CombatTracker")
+	c2.Advance(0.2)
+	AssertEq(t2:IsInSwingRange(), false, "Nil C_SwingTimer must fall back to C_Spell.IsSpellInRange('Holy Strike')")
+
+	-- 5. rangeAlert=false disables range alert and hides nameplate RANGE! / MOVE IN badge
+	c.Fire("PLAYER_SWING_RANGE_UPDATE", 0, false, true)
+	c.ns.db.rangeAlert = false
+	AssertEq(tracker:IsOutOfRange(false, true), false, "rangeAlert=false must disable IsOutOfRange")
+	c.ns.db.nameplateMode = true
+	ui:Refresh()
+	AssertEq(ui.npFaceTag:IsShown(), false, "rangeAlert=false must hide nameplate RANGE! / MOVE IN badge")
+
+	-- 6. PvP FINISH! (Hammer of Wrath at 30yd) suppresses MOVE CLOSER / MOVE IN melee warning
+	c.ns.db.rangeAlert = true
+	c.ns.db.nameplateMode = false
+	c.env.UnitIsPlayer = function(u) return u == "player" or u == "target" end
+	c.env.C_Spell.IsSpellUsable = function(name)
+		return name == "Hammer of Wrath" or name == "Judgement" or name == "Holy Strike" or name == "Seal of Righteousness", false
+	end
+	c.env.C_Spell.IsSpellInRange = function(name)
+		return name == "Hammer of Wrath"
+	end
+	c.Fire("PLAYER_SWING_RANGE_UPDATE", 0, false, true)
+	ui:Refresh()
+	AssertEq(ui.status:GetText(), "FINISH!", "PvP 30yd FINISH! must not be overridden by MOVE CLOSER")
+end)
+
+local RU_SPELL_BY_ID = {
+	[20271]   = "Правосудие",
+	[678]     = "Удар воина Света",
+	[879]     = "Экзорцизм",
+	[26573]   = "Освящение",
+	[24275]   = "Молот гнева",
+	[853]     = "Молот правосудия",
+	[20473]   = "Шок небес",
+	[2812]    = "Гнев небес",
+	[20375]   = "Печать повиновения",
+	[21084]   = "Печать праведности",
+	[20288]   = "Печать праведности",
+	[1311656] = "Печать ярости",
+	[21082]   = "Печать воина Света",
+	[20305]   = "Печать воина Света",
+	[20164]   = "Печать справедливости",
+	[20165]   = "Печать Света",
+	[20166]   = "Печать мудрости",
+	[20217]   = "Благословение королей",
+	[25898]   = "Великое благословение королей",
+	[19740]   = "Благословение могущества",
+	[19834]   = "Благословение могущества",
+	[25782]   = "Великое благословение могущества",
+	[19742]   = "Благословение мудрости",
+	[19850]   = "Благословение мудрости",
+	[25894]   = "Великое благословение мудрости",
+	[1044]    = "Благословение свободы",
+	[1022]    = "Благословение защиты",
+	[6940]    = "Благословение жертвенности",
+	[1038]    = "Благословение спасения",
+	[25895]   = "Великое благословение спасения",
+	[20911]   = "Благословение неприкосновенности",
+	[25899]   = "Великое благословение неприкосновенности",
+	[19977]   = "Благословение Света",
+	[25890]   = "Великое благословение Света",
+	[7294]    = "Аура воздаяния",
+	[20218]   = "Аура святости",
+	[465]     = "Аура благочестия",
+	[19746]   = "Аура сосредоточенности",
+	[19876]   = "Аура защиты от темной магии",
+	[19888]   = "Аура защиты от магии льда",
+	[19891]   = "Аура защиты от огня",
+	[1310735] = "Освобожденный гнев",
+	[1152]    = "Очищение",
+	[4987]    = "Омовение",
+	[25780]   = "Праведное неистовство",
+	[31884]   = "Гнев карателя",
+	[20572]   = "Кровавое неистовство",
+	[26297]   = "Берсерк",
+	[20066]   = "Покаяние",
+	[7744]    = "Воля Отрекшихся",
+	[642]     = "Божественный щит",
+	[498]     = "Божественная защита",
+	[59752]   = "Каждый за себя",
+	[1953]    = "Скачок",
+	[2061]    = "Быстрое исцеление",
+	[23276]   = "Невосприимчивость к страху, превращению и оглушению",
+	[20424]   = "Печать повиновения",
+}
+
+Test("102. Russian (ruRU) core rotation, seal tracking, proc filtering, twists, keybinds, and HUD short seal", function()
+	local c = CreateEnv({
+		locale = "ruRU",
+		inCombat = true,
+		playerLevel = 60,
+		weaponSpeed = 3.50,
+		spellById = RU_SPELL_BY_ID,
+		knownSpells = {
+			["Правосудие"] = 20271,
+			["Удар воина Света"] = 678,
+			["Печать повиновения"] = 20375,
+			["Печать праведности"] = 21084,
+			["Печать ярости"] = 1311656,
+			["Освобожденный гнев"] = 1310735,
+		},
+		usableSpells = {
+			["Правосудие"] = true,
+			["Удар воина Света"] = true,
+			["Печать повиновения"] = true,
+			["Печать праведности"] = true,
+			["Печать ярости"] = true,
+		},
+		inRangeSpells = {
+			["Правосудие"] = true,
+			["Удар воина Света"] = true,
+		},
+		actionSlots = {
+			[1] = { type = "spell", id = 20271 },
+			[2] = { type = "spell", id = 20375 },
+		},
+		bindings = {
+			["ACTIONBUTTON1"] = "1",
+			["ACTIONBUTTON2"] = "Q",
+		},
+	})
+
+	AssertEq(c.ns.SPELLS.JUDGEMENT, "Правосудие", "SPELLS.JUDGEMENT resolves to Russian")
+	AssertEq(c.ns.SPELLS.SEAL_COMMAND, "Печать повиновения", "SPELLS.SEAL_COMMAND resolves to Russian")
+	AssertEq(c.ns.SEAL_PREFIX, "Печать ", "SEAL_PREFIX detects shared Russian seal prefix")
+
+	local pq = c.ns:GetModule("PriorityQueue")
+	local tracker = c.ns:GetModule("CombatTracker")
+	local ui = c.ns:GetModule("UI")
+	local kb = c.ns:GetModule("Keybinds")
+
+	-- Keybind resolves Russian action bar spell & UTF-8-safe truncation
+	AssertEq(kb:GetForSpell("Правосудие"), "1", "Keybind matches Russian Judgement")
+	AssertEq(kb:GetForSpell("Печать повиновения"), "Q", "Keybind matches Russian Seal of Command")
+	AssertEq(kb.FormatKey("SHIFT-Ф"), "SФ", "FormatKey preserves single Cyrillic character after modifier")
+	AssertEq(kb.FormatKey("АБВГД"), "АБВГ", "FormatKey truncates multi-byte UTF-8 keybinds to 4 characters without splitting")
+
+	-- Tooltip weapon speed parsing handles Russian comma decimal and CJK fullwidth colon (out of combat)
+	local engine = c.ns:GetModule("WeaponEngine")
+	c.SetCombat(false)
+	c.env.SPEED = "Скорость"
+	c.env.C_TooltipInfo = {
+		GetInventoryItem = function()
+			return { lines = { { rightText = "Скорость 3,40" } } }
+		end,
+	}
+	engine:ReadWeapon()
+	AssertEq(engine.weaponSpeed, 3.4, "WeaponEngine parses Russian 'Скорость 3,40' tooltip speed")
+	c.env.SPEED = "速度"
+	c.env.C_TooltipInfo = {
+		GetInventoryItem = function()
+			return { lines = { { rightText = "速度：2.80" } } }
+		end,
+	}
+	engine:ReadWeapon()
+	AssertEq(engine.weaponSpeed, 2.8, "WeaponEngine parses CJK '速度：2.80' tooltip speed")
+	c.env.SPEED = nil
+	c.env.C_TooltipInfo = nil
+	engine.weaponSpeed = 3.50
+	c.SetCombat(true)
+
+	-- Missing seal recommends Russian Seal of Command
+	local cur = pq:Evaluate()
+	AssertEq(cur, "Печать повиновения", "Should recommend Russian Seal of Command when unsealed")
+
+	-- Real cast of Seal of Command tracks seal and triggers GCD
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s1", 20375)
+	AssertEq(tracker:GetActiveSeal(), "Печать повиновения", "Active seal must be Russian Seal of Command")
+	Assert(pq:GetGcdRemaining() > 1.0, "Real Seal cast must trigger GCD")
+
+	-- Wait out GCD, then Judgement fires off-GCD
+	c.Advance(1.6)
+	ui:Refresh()
+	AssertEq(pq:Evaluate(), "Правосудие", "Should recommend Russian Judgement")
+	AssertEq(ui.status:GetText(), "повиновения  28s", "HUD status must strip Russian 'Печать ' prefix")
+
+	-- Cast Judgement (off-GCD) and verify cooldown tracked
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j1", 20271)
+	AssertEq(pq:GetGcdRemaining(), 0, "Russian Judgement must be off-GCD")
+	Assert(pq:GetRemaining("Правосудие") > 9.0, "Russian Judgement cooldown must be tracked")
+
+	-- Trigger melee proc (20424) -> must NOT reset seal timer or GCD
+	c.Advance(3.0)
+	local remBeforeProc = tracker:GetSealRemaining()
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "p1", 20424)
+	AssertEq(pq:GetGcdRemaining(), 0, "Russian Seal melee proc 20424 must not trigger GCD")
+	Assert(math.abs(tracker:GetSealRemaining() - remBeforeProc) < 0.05, "Russian Seal proc must not reset 30s expiry")
+
+	-- Build 3 Unsealed Wrath echoes -> should recommend Russian Seal of Righteousness twist
+	for i = 1, 3 do
+		c.Fire("PLAYER_SWING", 3.50, 0)
+		c.Advance(3.6)
+	end
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j2", 20271)  -- put Judgement on CD
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs1", 678)   -- put Holy Strike on CD
+	c.Advance(1.6)
+	AssertEq(pq:Evaluate(), "Печать праведности", "3 echoes on slow weapon must twist to Russian Seal of Righteousness")
+
+	-- Safety: Seal of Fury never recommends Judgement
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sf1", 1311656)
+	c.Advance(12.0) -- Judgement ready again
+	AssertEq(tracker:GetActiveSeal(), "Печать ярости", "Seal of Fury tracked in Russian")
+	local curFury = pq:Evaluate()
+	Assert(curFury ~= "Правосудие", "Judgement must NEVER be recommended while Russian Seal of Fury is active")
+end)
+
+Test("103. Russian (ruRU) Blessings, Greater Blessings, Auras, Exorcism creatureTypeID, and UI error globals", function()
+	local c = CreateEnv({
+		locale = "ruRU",
+		inCombat = false,
+		playerLevel = 60,
+		spellById = RU_SPELL_BY_ID,
+		creatureTypes = { [3] = "Демон", [6] = "Нежить" },
+		targetType = "Нежить",
+		targetTypeID = 6,
+		knownSpells = {
+			["Правосудие"] = 20271,
+			["Удар воина Света"] = 678,
+			["Печать повиновения"] = 20375,
+			["Печать праведности"] = 21084,
+			["Экзорцизм"] = 879,
+			["Благословение королей"] = 20217,
+			["Великое благословение королей"] = 25898,
+			["Аура воздаяния"] = 7294,
+			["Аура сосредоточенности"] = 19746,
+		},
+		usableSpells = {
+			["Правосудие"] = true,
+			["Удар воина Света"] = true,
+			["Печать повиновения"] = true,
+			["Печать праведности"] = true,
+			["Экзорцизм"] = true,
+			["Благословение королей"] = true,
+			["Великое благословение королей"] = true,
+		},
+		inRangeSpells = {
+			["Правосудие"] = true,
+			["Удар воина Света"] = true,
+			["Экзорцизм"] = true,
+		},
+	})
+	c.env.IsInRaid = function() return true end
+	c.env.GetNumGroupMembers = function() return 10 end
+	c.env.SPELL_FAILED_BAD_TARGETS = "Неверная цель"
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	local pq = c.ns:GetModule("PriorityQueue")
+
+	AssertEq(tracker:IsSealName("Печать повиновения"), true, "IsSealName matches Russian Seal")
+	AssertEq(tracker:IsStatBlessingName("Благословение королей"), true, "IsStatBlessingName matches Russian Blessing")
+	AssertEq(tracker:IsStatBlessingName("Великое благословение королей"), true, "IsStatBlessingName matches Russian Greater Blessing")
+	AssertEq(tracker:IsStatBlessingName("Благословение спасения"), false, "IsStatBlessingName excludes Russian Salvation")
+	AssertEq(tracker:IsAuraName("Аура воздаяния"), true, "IsAuraName matches Russian Aura")
+
+	-- Raid prefers Greater Blessing of Kings in Russian
+	AssertEq(tracker:GetMissingBlessing(), "Великое благословение королей", "Raid self-blessing prefers Russian Greater Blessing of Kings")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "gbk", 25898)
+	AssertEq(tracker:GetMissingBlessing(), nil, "Casting Russian Greater Blessing of Kings clears missing blessing reminder")
+
+	-- Missing Aura recommends Russian Retribution Aura
+	AssertEq(tracker:GetMissingAura(), "Аура воздаяния", "Missing aura recommends Russian Retribution Aura")
+
+	-- Exorcism detects Undead via creatureTypeID=6 even with Russian name "Нежить"
+	c.Fire("PLAYER_TARGET_CHANGED")
+	AssertEq(tracker:IsTargetUndeadOrDemon(), true, "creatureTypeID=6 ('Нежить') must enable Exorcism")
+
+	-- Localized SPELL_FAILED_BAD_TARGETS clears Exorcism eligibility in combat
+	c.SetCombat(true)
+	c.Fire("UI_ERROR_MESSAGE", 1, "Неверная цель")
+	c.env.UnitCreatureType = function() return nil end
+	AssertEq(tracker:IsTargetUndeadOrDemon(), false, "Localized SPELL_FAILED_BAD_TARGETS must reject Exorcism in combat")
+
+	-- Put Exorcism eligible again via ID and verify PriorityQueue picks Russian Exorcism when J/HS on CD
+	c.SetCombat(false)
+	c.env.UnitCreatureType = function() return "Демон", 3 end
+	c.Fire("PLAYER_TARGET_CHANGED")
+	c.SetCombat(true)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s1", 20375)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j1", 20271)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs1", 678)
+	c.Advance(1.6)
+	AssertEq(pq:Evaluate(), "Экзорцизм", "creatureTypeID=3 ('Демон') must recommend Russian Exorcism")
+end)
+
+Test("104. Russian (ruRU) PvP Engine, Talent Advisor IDs, and Schema 7 SavedVariables migration", function()
+	local preMigrationDB = {
+		schema = 6,
+		locale = "enUS",
+		auto = false,
+		manual = {
+			sealA = "Seal of Command",
+			stacksA = 3,
+			sealB = "Seal of Righteousness",
+			stacksB = 1,
+		},
+		learnedCooldowns = {
+			["Judgement"] = 8.0,
+		},
+		lastOwnBlessing = {
+			name = "Blessing of Kings",
+			expiresAt = 1300,
+		},
+	}
+
+	local c = CreateEnv({
+		locale = "ruRU",
+		inCombat = true,
+		playerLevel = 60,
+		targetIsPlayer = true,
+		targetClass = "MAGE",
+		savedDB = preMigrationDB,
+		spellById = RU_SPELL_BY_ID,
+		knownSpells = {
+			["Правосудие"] = 20271,
+			["Удар воина Света"] = 678,
+			["Печать повиновения"] = 20375,
+			["Печать праведности"] = 21084,
+			["Молот правосудия"] = 853,
+			["Покаяние"] = 20066,
+		},
+		usableSpells = {
+			["Правосудие"] = true,
+			["Удар воина Света"] = true,
+			["Печать повиновения"] = true,
+			["Печать праведности"] = true,
+			["Молот правосудия"] = true,
+			["Покаяние"] = true,
+		},
+		inRangeSpells = {
+			["Правосудие"] = true,
+			["Удар воина Света"] = true,
+			["Молот правосудия"] = true,
+			["Покаяние"] = true,
+		},
+	})
+
+	-- 1. Schema 6 -> 7 & locale migration checks
+	AssertEq(c.ns.db.schema, 7, "DB schema must migrate to 7")
+	AssertEq(c.ns.db.locale, "ruRU", "DB locale must update to ruRU")
+	AssertEq(c.ns.db.manual.sealA, "SEAL_COMMAND", "Legacy English sealA migrates to canonical key SEAL_COMMAND")
+	AssertEq(c.ns.db.manual.sealB, "SEAL_RIGHT", "Legacy English sealB migrates to canonical key SEAL_RIGHT")
+	AssertEq(c.ns.db.learnedCooldowns["Правосудие"], 8.0, "Learned Judgement cooldown remaps to Russian spell name")
+	AssertEq(c.ns.db.lastOwnBlessing.name, "Благословение королей", "lastOwnBlessing remaps to Russian name")
+
+	local pq = c.ns:GetModule("PriorityQueue")
+	local pSeal, _, sSeal = pq:GetSealPair()
+	AssertEq(pSeal, "Печать повиновения", "Manual SEAL_COMMAND resolves to Russian Seal of Command")
+	AssertEq(sSeal, "Печать праведности", "Manual SEAL_RIGHT resolves to Russian Seal of Righteousness")
+
+	-- 2. PvP Engine: Blink (1953) & Heal (2061) & Trinket (23276) work in Russian
+	local pvp = c.ns:GetModule("PvPEngine")
+	c.Fire("UNIT_SPELLCAST_START", "target", "h1", 2061)
+	AssertEq(pvp:IsTargetHealer(), true, "Enemy casting heal spellID 2061 ('Быстрое исцеление') must mark healer")
+
+	c.env.C_SwingTimer.IsTargetWithinSwingRange = function() return false end
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc1", 20375)
+	c.Advance(1.6)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "target", "b1", 1953)
+	AssertEq(pvp:IsTargetBlinked(), true, "Enemy Blink spellID 1953 ('Скачок') must trigger IsTargetBlinked")
+	AssertEq(pq:Evaluate(), "Покаяние", "Russian Blink catch must recommend Repentance ('Покаяние')")
+	AssertEq(pq.currentPvpLabel, "CATCH BLINK!", "Blink catch label must be CATCH BLINK!")
+
+	c.env.C_Item = {
+		GetItemSpell = function(itemID)
+			if itemID == 18850 then return "Невосприимчивость к страху, превращению и оглушению", 23276 end
+			return nil
+		end,
+		GetItemCooldown = function() return 0, 0, 1 end,
+	}
+	c.env.GetInventoryItemID = function(_, slot) return slot == 13 and 18850 or nil end
+	AssertEq(pvp:FindReadyPvpTrinket(), "Невосприимчивость к страху, превращению и оглушению",
+		"PvP trinket spellID 23276 must be detected regardless of Russian spell name")
+
+	-- 3. Talent Advisor matches Forever talent IDs even when overrideName is Russian
+	c.SetCombat(false)
+	local talents = c.ns:GetModule("Talents")
+	local btnBen = c.MakeFrame("Button")
+	btnBen.nodeInfo = { ID = 105706, ranksPurchased = 0, maxRanks = 5, entryIDs = { 101 } }
+	local btnUw = c.MakeFrame("Button")
+	btnUw.nodeInfo = { ID = 105692, ranksPurchased = 0, maxRanks = 1, entryIDs = { 102 } }
+	local btnChamp = c.MakeFrame("Button")
+	btnChamp.nodeInfo = { ID = 110882, ranksPurchased = 5, maxRanks = 5, entryIDs = { 103 } }
+
+	local tf = c.MakeFrame("Frame")
+	tf._shown = true
+	tf.IsVisible = function() return true end
+	tf.configurationInfo = { ID = 1 }
+	tf.nodeIDToButton = { [105706] = btnBen, [105692] = btnUw, [110882] = btnChamp }
+	c.env.PlayerSpellsFrame = { TalentsFrame = tf }
+	c.env.C_Traits = {
+		GetEntryInfo = function(_, entryID)
+			if entryID == 101 then return { definitionID = 135236 } end
+			if entryID == 102 then return { definitionID = 135222 } end
+			return { definitionID = 142634 }
+		end,
+		GetDefinitionInfo = function(defID)
+			if defID == 135236 then return { spellID = 20101, overrideName = "Благодарение" } end
+			if defID == 135222 then return { spellID = 1310735, overrideName = "Освобожденный гнев" } end
+			return { spellID = 1311084, overrideName = "Защитник Света" }
+		end,
+	}
+
+	talents:RefreshOverlay()
+	Assert(talents.activeOverlays["Benediction"] ~= nil, "Russian Benediction must match by Forever ID")
+	AssertEq(talents.activeOverlays["Benediction"].badgeText:GetText(), "RP NEXT", "First DPS talent must show RP NEXT")
+	Assert(talents.activeOverlays["Unsealed Wrath"] ~= nil, "Russian Unsealed Wrath must match by Forever ID")
+	AssertEq(talents.activeOverlays["Unsealed Wrath"].badgeText:GetText(), "RP 0/1", "Planned UW must show RP 0/1")
+	Assert(talents.activeOverlays["Champion of the Light"] ~= nil, "Russian Champion of the Light must match by Forever ID")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

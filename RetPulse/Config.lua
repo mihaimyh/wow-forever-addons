@@ -233,6 +233,9 @@ function Config:OnInitialize()
 		self:AddCheckbox(rotCat, "RetPulse_FacingAlert", "facingAlert",
 			"Facing target alert", "Show FACE TARGET / FACE! warning when an attack or spell fails because you are not facing your target.")
 
+		self:AddCheckbox(rotCat, "RetPulse_RangeAlert", "rangeAlert",
+			"Out-of-range alert", "Show OUT OF RANGE / RANGE! warning when your target is too far away to hit.")
+
 		self:AddCheckbox(rotCat, "RetPulse_SuggestBurst", "suggestBurst",
 			"Burst cooldowns on Boss", "Suggest ready Avenging Wrath, offensive racials, or on-use trinkets on worldboss targets.")
 

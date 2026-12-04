@@ -2,6 +2,21 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.4.1] - 2026-12-04
+
+### Added
+- **Out-of-range alert**: shows `OUT OF RANGE` / `RANGE!` (spell range) and `MOVE CLOSER` / `MOVE IN` (melee swing range) warnings on the HUD and nameplate widget, with a Settings toggle (`rangeAlert`).
+
+### Fixed
+- **Full non-English client support (Russian `ruRU` & all locales)**:
+  - **ID-backed spell resolution** (`Core.lua`, `Libs/PulseCore.lua`): `ns.SPELLS` now resolves client-localized spell names from reference WoW: Forever 16001 spell IDs at load/login (with English fallbacks), keeping ranked-spell APIs (`C_Spell.*`, `SecureActionButtonTemplate`, `Keybinds`), `PriorityQueue` cooldown/GCD tables, and `WeaponEngine` seal pairs working in every client language.
+  - **Locale-independent Seal, Blessing, Greater Blessing, & Aura matching** (`Core.lua`, `CombatTracker.lua`): replaced hardcoded `"^Seal of "`, `"^Blessing of "`, `"^Greater "`, and `" Aura$"` string matches and concatenations with ID-derived lookup sets and `Base <-> Greater` Blessing mappings, and auto-stripped the shared localized Seal prefix on the compact HUD status line (`UI.lua`).
+  - **Exorcism creature types & error messages** (`CombatTracker.lua`, `PriorityQueue.lua`): uses `UnitCreatureType`'s numeric `creatureTypeID` (`3` = Demon, `6` = Undead) and `C_CreatureInfo.GetCreatureTypeInfo` localized names instead of English `"Undead"`/`"Demon"`, plus localized Blizzard `UI_ERROR_MESSAGE` GlobalStrings for buff failures and invalid Exorcism targets.
+  - **PvP Engine** (`PvPEngine.lua`): matches enemy heals (13 healing spell IDs), Mage `Blink` (`1953`), and PvP trinket equip-spells (`23273`–`23278`, `5579`, `42292`, `59752`) by spell ID first, with localized-name and English fallbacks.
+  - **Talent Advisor** (`Talents.lua`): matches all 20 RetPulse preset talents using verified WoW: Forever 16001 `spellID`, `definitionID`, and `nodeID` values.
+  - **Keybinds & tooltip weapon speed** (`Keybinds.lua`, `WeaponEngine.lua`): UTF-8-safe 4-character keybind truncation for Cyrillic/CJK/accented keys, plus locale-safe tooltip `SPEED` pattern matching with comma decimal and colon support.
+  - **SavedVariables migration (`schema = 7`)**: converts legacy English `manual.sealA`/`sealB` entries to canonical keys and safely remaps `learnedCooldowns` and `lastOwnBlessing` across client locales.
+
 ## [2.4.0] - 2026-11-29
 
 ### Added
