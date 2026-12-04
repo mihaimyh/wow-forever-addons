@@ -486,6 +486,7 @@ local DEFAULTS = {
 	ccWheelSpellSacrifice = true,
 	ccWheelSpellCleanse = true,
 	ccWheelSpellLayOnHands = true,
+	wizardSeenByChar = {},      -- per-character first-run SetupWizard version map
 	position = { point = "BOTTOM", relativePoint = "BOTTOM", x = 0, y = 220 },
 	manual = {
 		sealA = "SEAL_COMMAND",
@@ -797,6 +798,14 @@ function ns:HandleSlash(msg)
 			ns:Print("CCWheel module is not loaded.")
 		end
 		return
+	elseif cmd == "setup" or cmd == "wizard" then
+		local wiz = ns:GetModule("SetupWizard")
+		if wiz and wiz.Open then
+			wiz:Open(true)
+		else
+			ns:Print("SetupWizard module is not loaded.")
+		end
+		return
 	elseif cmd == "brackets" then
 		rest = (rest or ""):lower()
 		if rest == "video" or rest == "icy" then
@@ -842,7 +851,7 @@ function ns:HandleSlash(msg)
 		return
 	end
 
-	ns:Print("commands: config | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | rings | wheel | sound | scale | reset | debug | buffdebug")
+	ns:Print("commands: config | setup | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | rings | wheel | sound | scale | reset | debug | buffdebug")
 end
 
 SLASH_RETPULSE1 = "/retpulse"

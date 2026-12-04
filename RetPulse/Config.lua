@@ -171,6 +171,18 @@ function Config:OnInitialize()
 			end)
 		end
 
+		if ns.PulseUI and ns.PulseUI.AddActionButton then
+			ns.PulseUI.AddActionButton(layout, "Setup Wizard", "Run Setup Wizard", function()
+				if SettingsPanel and SettingsPanel.IsShown and SettingsPanel:IsShown() and SettingsPanel.Hide then
+					pcall(SettingsPanel.Hide, SettingsPanel)
+				end
+				local wiz = ns:GetModule("SetupWizard")
+				if wiz and wiz.Open then
+					wiz:Open(true)
+				end
+			end, "Re-open the 4-step initial setup wizard (HUD, CC Wheel keybind, Build & Reminders).")
+		end
+
 		-----------------------------------------------------------------------
 		-- Subcategory 1: Rotation & Mana
 		-----------------------------------------------------------------------

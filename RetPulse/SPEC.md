@@ -82,7 +82,10 @@ constraints discovered by probing the game.
     `ns.PulseWheel` with `CCWheel.lua` Paladin adapter + `Bindings.xml` via
     `CLICK RetPulseCCWheelTrigger:LeftButton` with Focus/Target locking,
     auto-clear focus, learned-spell filtering, live cooldown/range/mana visuals,
-    and Settings subcategory).
+    and Settings subcategory), First-Run Setup Wizard (shared engine in
+    `Libs\PulseWizard.lua` / `ns.PulseWizard` with `SetupWizard.lua` 4-step
+    Paladin onboarding, interactive keybind capture, per-character first-run
+    tracking, combat/cinematic pause, `/rp setup`, and Settings button).
 
 ## Out of scope
 

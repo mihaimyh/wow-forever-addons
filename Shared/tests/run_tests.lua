@@ -61,7 +61,23 @@ local function CreateEnv(opts)
 			printed[#printed + 1] = table.concat(parts, " ")
 		end,
 		CreateFrame = function()
-			local f = { _events = {}, _scripts = {} }
+			local f = { _events = {}, _scripts = {}, _shown = true, _alpha = 1 }
+			local function MakeReg()
+				local r = { _shown = true, _text = "" }
+				function r:SetPoint() end
+				function r:SetSize() end
+				function r:SetWidth() end
+				function r:SetHeight() end
+				function r:SetColorTexture() end
+				function r:SetText(t) self._text = t end
+				function r:GetText() return self._text end
+				function r:SetTextColor() end
+				function r:SetJustifyH() end
+				function r:SetWordWrap() end
+				function r:Show() self._shown = true end
+				function r:Hide() self._shown = false end
+				return r
+			end
 			function f:RegisterEvent(ev)
 				if opts.blockedEvents and opts.blockedEvents[ev] then
 					error("blocked event")
@@ -70,9 +86,40 @@ local function CreateEnv(opts)
 			end
 			function f:UnregisterEvent(ev) self._events[ev] = nil end
 			function f:SetScript(name, fn) self._scripts[name] = fn end
+			function f:GetScript(name) return self._scripts[name] end
+			function f:CreateTexture() return MakeReg() end
+			function f:CreateFontString() return MakeReg() end
+			function f:SetAllPoints() end
+			function f:SetPoint() end
+			function f:SetSize() end
+			function f:SetFrameStrata() end
+			function f:SetClampedToScreen() end
+			function f:SetMovable() end
+			function f:EnableMouse() end
+			function f:RegisterForDrag() end
+			function f:SetBackdrop() end
+			function f:SetBackdropColor() end
+			function f:SetBackdropBorderColor() end
+			function f:EnableKeyboard() end
+			function f:SetPropagateKeyboardInput() end
+			function f:Enable() end
+			function f:Disable() end
+			function f:SetAlpha(a) self._alpha = a end
+			function f:Show() self._shown = true end
+			function f:Hide()
+				self._shown = false
+				if self._scripts.OnHide then self._scripts.OnHide(self) end
+			end
+			function f:IsShown() return self._shown end
 			frames[#frames + 1] = f
 			return f
 		end,
+		UISpecialFrames = {},
+		UnitFullName = function() return "Tester", "Forever" end,
+		GetRealmName = function() return "Forever" end,
+		IsAltKeyDown = function() return false end,
+		IsControlKeyDown = function() return false end,
+		IsShiftKeyDown = function() return false end,
 		C_Secrets = {
 			ShouldAurasBeSecret = function() return aurasSecret end,
 		},
@@ -113,7 +160,7 @@ local function CreateEnv(opts)
 	env._G = env
 
 	local ns = {}
-	for _, file in ipairs({ "Shared/PulseCore.lua", "Shared/PulseUI.lua" }) do
+	for _, file in ipairs({ "Shared/PulseCore.lua", "Shared/PulseUI.lua", "Shared/PulseWizard.lua" }) do
 		local chunk, err = loadfile(file, "t", env)
 		if not chunk then error("Failed to load " .. file .. ": " .. tostring(err)) end
 		chunk("TestAddon", ns)
@@ -405,6 +452,90 @@ Test("6. PulseUI: pixels, ClassColoredName, SyncSecureAnchor, GetMasque, Setting
 	AssertEq(changed, 3, "Callbacks invoked")
 	ui.SyncSetting(map, "enabled", false)
 	AssertEq(map.enabled.synced, false, "SyncSetting preserves explicit false")
+end)
+
+Test("7. PulseWizard: key normalization, per-char seen tracking, and combat pause/resume", function()
+	local c = CreateEnv()
+	local pw = c.ns.PulseWizard
+	Assert(pw ~= nil, "PulseWizard attached to ns")
+
+	-- NormalizeCapturedKey
+	local k1, a1 = pw.NormalizeCapturedKey("q", false, true, false, false)
+	AssertEq(k1, "ALT-Q", "ALT+q normalizes to ALT-Q")
+	AssertEq(a1, "bind", "ALT+q action is bind")
+
+	local k2, a2 = pw.NormalizeCapturedKey("MiddleButton", true, false, false, false)
+	AssertEq(k2, "BUTTON3", "MiddleButton maps to BUTTON3")
+	AssertEq(a2, "bind", "MiddleButton action is bind")
+
+	local k3, a3 = pw.NormalizeCapturedKey("Button4", true, false, true, false)
+	AssertEq(k3, "CTRL-BUTTON4", "CTRL+Button4 maps to CTRL-BUTTON4")
+	AssertEq(a3, "bind", "CTRL+Button4 action is bind")
+
+	local _, aShift = pw.NormalizeCapturedKey("LSHIFT", false, false, false, true)
+	AssertEq(aShift, "ignore", "Bare LSHIFT is ignored")
+
+	local _, aLeft = pw.NormalizeCapturedKey("LeftButton", true, false, false, false)
+	AssertEq(aLeft, "ignore", "Bare LeftButton is ignored")
+
+	local kRightMod, aRightMod = pw.NormalizeCapturedKey("RightButton", true, true, false, false)
+	AssertEq(kRightMod, "ALT-BUTTON2", "ALT+RightButton maps to ALT-BUTTON2")
+	AssertEq(aRightMod, "bind", "ALT+RightButton binds")
+
+	local _, aEsc = pw.NormalizeCapturedKey("ESCAPE", false, false, false, false)
+	AssertEq(aEsc, "cancel", "ESCAPE cancels capture")
+
+	AssertEq(pw.GetCharacterKey(), "Tester-Forever", "GetCharacterKey formats Name-Realm")
+
+	-- Class-agnostic attach & per-char tracking + combat pause/resume
+	c.ns.db = { mode = "a" }
+	local wiz = {}
+	pw.Attach(wiz, {
+		addonTitle = "TestAddon",
+		frameName = "TestAddonWizardFrame",
+		pages = {
+			{
+				id = "p1",
+				title = "Step 1",
+				subtitle = "Sub 1",
+				items = {
+					{
+						type = "cards",
+						get = function() return c.ns.db.mode end,
+						set = function(v) c.ns.db.mode = v end,
+						options = {
+							{ value = "a", title = "A", desc = "Option A" },
+							{ value = "b", title = "B", desc = "Option B" },
+						},
+					},
+				},
+			},
+			{ id = "p2", title = "Step 2", subtitle = "Sub 2", items = {} },
+		},
+	})
+
+	wiz:OnLogin()
+	AssertEq(wiz.frame:IsShown(), true, "Auto-opens on unseen character when C_Timer is absent")
+	AssertEq(wiz:IsSeen(), false, "Opening does not mark seen until finished/closed")
+
+	wiz:NextPage()
+	AssertEq(wiz.currentPage, 2, "NextPage advances to step 2")
+
+	c.SetCombat(true)
+	c.Fire("PLAYER_REGEN_DISABLED")
+	AssertEq(wiz.frame:IsShown(), false, "Hides during combat")
+	AssertEq(wiz.pausedForCombat, true, "Marks pausedForCombat")
+	AssertEq(wiz:IsSeen(), false, "Combat pause does not mark seen")
+
+	c.SetCombat(false)
+	c.Fire("PLAYER_REGEN_ENABLED")
+	AssertEq(wiz.frame:IsShown(), true, "Reopens after combat")
+	AssertEq(wiz.currentPage, 2, "Restores paused page 2")
+
+	wiz:Close(true)
+	AssertEq(wiz.frame:IsShown(), false, "Closes on Finish/Skip")
+	AssertEq(wiz:IsSeen(), true, "Marks character as seen after Close(true)")
+	AssertEq(c.ns.db.wizardSeenByChar["Tester-Forever"], 1, "Persists version 1 under Name-Realm")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

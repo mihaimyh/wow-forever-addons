@@ -215,6 +215,19 @@ local function CreateEnv(opts)
 		function f:SetFrameStrata(s) self._strata = s end
 		function f:GetEffectiveScale() return self._scale or 1 end
 		function f:CreateMaskTexture() return MakeRegion() end
+		function f:EnableKeyboard(v) self._keyboard = v and true or false end
+		function f:SetPropagateKeyboardInput(v) self._propKeyboard = v and true or false end
+		function f:EnableMouseWheel(v) self._mouseWheel = v and true or false end
+		function f:Enable() self._enabled = true end
+		function f:Disable() self._enabled = false end
+		function f:IsEnabled() return self._enabled ~= false end
+		function f:Hide()
+			local wasShown = self._shown
+			self._shown = false
+			if wasShown and self._scripts and self._scripts.OnHide then
+				self._scripts.OnHide(self)
+			end
+		end
 		function f:SetFrameRef(k, v)
 			self._frameRefs = self._frameRefs or {}
 			self._frameRefs[k] = v
@@ -236,6 +249,7 @@ local function CreateEnv(opts)
 		Enum = { PlayerSwingType = { MainHand = 0, OffHand = 1 } },
 		SOUNDKIT = { IG_MAINMENU_OPTION_CHECKBOX_ON = 856 },
 		SlashCmdList = {},
+		UISpecialFrames = {},
 		UIParent = MakeFrame("Frame"),
 		GameTooltip = MakeFrame("GameTooltip"),
 		RetPulseDB = opts.savedDB,
@@ -249,6 +263,11 @@ local function CreateEnv(opts)
 	function env.date() return "2026-11-22 02:00:00" end
 	function env.GetTime() return now end
 	function env.GetLocale() return opts.locale or "enUS" end
+	function env.UnitFullName() return "Testpal", "Forever" end
+	function env.GetRealmName() return "Forever" end
+	function env.IsAltKeyDown() return false end
+	function env.IsControlKeyDown() return false end
+	function env.IsShiftKeyDown() return false end
 	function env.time() return math.floor(now) end
 	function env.GetBuildInfo() return "1.60.1", "70938", "Nov 12 2026", 16001 end
 	function env.InCombatLockdown() return inCombat end
@@ -590,6 +609,7 @@ local function CreateEnv(opts)
 		"Libs/PulseCore.lua",
 		"Libs/PulseUI.lua",
 		"Libs/PulseWheel.lua",
+		"Libs/PulseWizard.lua",
 		"Core.lua",
 		"Keybinds.lua",
 		"WeaponEngine.lua",
@@ -604,6 +624,7 @@ local function CreateEnv(opts)
 		"UI.lua",
 		"PortraitRing.lua",
 		"CCWheel.lua",
+		"SetupWizard.lua",
 		"Config.lua",
 	}
 
@@ -6429,6 +6450,161 @@ Test("115. PulseWheel: OOR blocking out of combat, autoClose=false keep-open mod
 	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "c1", 20271)
 	AssertEq(hw:IsShown(), false, "OOC UNIT_SPELLCAST_SUCCEEDED for wheel spell closes wheel")
 	AssertEq(clearFocusCalls, 1, "OOC UNIT_SPELLCAST_SUCCEEDED calls ClearFocus")
+end)
+
+Test("116. SetupWizard: Paladin gating, first-run per-char auto-open, combat & cinematic pause/resume", function()
+	-- Non-Paladin skips wizard
+	local wCtrl = CreateEnv({ playerClass = "WARRIOR" })
+	local wWiz = wCtrl.ns:GetModule("SetupWizard")
+	wCtrl.Advance(2.5)
+	AssertEq(wWiz.frame, nil, "Non-Paladin never builds or opens SetupWizard")
+
+	-- Unseen Paladin character auto-opens after 2s delay
+	local c = CreateEnv()
+	local wiz = c.ns:GetModule("SetupWizard")
+	AssertEq(wiz:IsSeen(), false, "New character starts unseen")
+	AssertEq(wiz.frame, nil, "Wizard waits for 2s delay before building/opening")
+	c.Advance(2.1)
+	Assert(wiz.frame ~= nil and wiz.frame:IsShown(), "Wizard auto-opens after 2s login delay")
+	AssertEq(wiz:IsSeen(), false, "Auto-open does not mark seen until finished/closed")
+
+	-- Combat hides without marking seen, and resumes on PLAYER_REGEN_ENABLED
+	wiz:GoToPage(2)
+	c.SetCombat(true)
+	AssertEq(wiz.frame:IsShown(), false, "Wizard hides when entering combat")
+	AssertEq(wiz:IsSeen(), false, "Combat pause must not mark character seen")
+	c.SetCombat(false)
+	AssertEq(wiz.frame:IsShown(), true, "Wizard resumes after combat ends")
+	AssertEq(wiz.currentPage, 2, "Wizard resumes on the same page (2)")
+
+	-- Cinematic hides without marking seen, and resumes on CINEMATIC_STOP
+	c.Fire("CINEMATIC_START")
+	AssertEq(wiz.frame:IsShown(), false, "Wizard hides during cinematic")
+	AssertEq(wiz:IsSeen(), false, "Cinematic pause must not mark character seen")
+	c.Fire("CINEMATIC_STOP")
+	AssertEq(wiz.frame:IsShown(), true, "Wizard resumes after cinematic ends")
+	AssertEq(wiz.currentPage, 2, "Wizard resumes on page 2 after cinematic")
+
+	-- Closing marks this character seen; next session does not auto-open
+	wiz:Close(true)
+	AssertEq(wiz:IsSeen(), true, "Close(true) marks character as seen")
+	local savedDB = c.ns.db
+	local c2 = CreateEnv({ savedDB = savedDB })
+	local wiz2 = c2.ns:GetModule("SetupWizard")
+	AssertEq(wiz2:IsSeen(), true, "Reloaded character stays marked seen")
+	c2.Advance(3.0)
+	AssertEq(wiz2.frame, nil, "Seen character never auto-opens wizard again")
+end)
+
+Test("117. SetupWizard: navigation, /rp setup reopen, live settings writes & Step 4 summary", function()
+	local c = CreateEnv({
+		savedDB = {
+			wizardSeenByChar = { ["Testpal-Forever"] = 1 },
+		},
+		bindings = {
+			["CLICK RetPulseCCWheelTrigger:LeftButton"] = "BUTTON3",
+		},
+	})
+	local wiz = c.ns:GetModule("SetupWizard")
+	AssertEq(wiz.frame, nil, "Already-seen character starts closed")
+
+	c.ns:HandleSlash("setup")
+	Assert(wiz.frame ~= nil and wiz.frame:IsShown(), "/rp setup opens wizard manually")
+	AssertEq(wiz.currentPage, 1, "Starts on Step 1")
+	AssertEq(wiz.stepLabel:GetText(), "Step 1 of 4", "Footer displays Step 1 of 4")
+	AssertEq(wiz.nextBtn.label:GetText(), "Next", "Step 1 shows Next button")
+
+	-- Step 1: pick Nameplate Mode & Always visibility & Unlock HUD
+	local p1 = wiz.pageFrames[1]
+	local p1Children = p1._children
+	-- Card order: [1]=Classic, [2]=Nameplate, [3]=In combat, [4]=On target, [5]=Always, [6]=Placement row
+	p1Children[2]:GetScript("OnClick")(p1Children[2])
+	p1Children[5]:GetScript("OnClick")(p1Children[5])
+	AssertEq(c.ns.db.nameplateMode, true, "Step 1 Nameplate card sets nameplateMode=true")
+	AssertEq(c.ns.db.visibility, "always", "Step 1 Always card sets visibility='always'")
+	AssertEq(c.ns.db.combatOnly, false, "Step 1 syncs legacy combatOnly field")
+
+	-- Step 2: Wheel Mode Target + Auto-close OFF
+	wiz.nextBtn:GetScript("OnClick")(wiz.nextBtn)
+	AssertEq(wiz.currentPage, 2, "Next advances to Step 2")
+	local p2 = wiz.pageFrames[2]
+	-- p2Children: [1]=keybind box, [2]=Focus card, [3]=Target card, [4]=Auto-close toggle
+	p2._children[3]:GetScript("OnClick")(p2._children[3])
+	p2._children[4]:GetScript("OnClick")(p2._children[4])
+	AssertEq(c.ns.db.ccWheelMode, "target", "Step 2 Target card sets ccWheelMode='target'")
+	AssertEq(c.ns.db.ccWheelAutoClose, false, "Step 2 toggle sets ccWheelAutoClose=false")
+
+	-- Step 3: Leveling build + toggle PvP off
+	wiz:NextPage()
+	AssertEq(wiz.currentPage, 3, "Next advances to Step 3")
+	local p3 = wiz.pageFrames[3]
+	-- p3Children: [1]=DPS card, [2]=Leveling card, [3]=PvP toggle, [4]=Auto-AoE toggle, [5]=Reminders toggle
+	p3._children[2]:GetScript("OnClick")(p3._children[2])
+	p3._children[3]:GetScript("OnClick")(p3._children[3])
+	AssertEq(c.ns.db.talentBuild, "leveling", "Step 3 Leveling card sets talentBuild='leveling'")
+	AssertEq(c.ns.db.pvpEnabled, false, "Step 3 PvP toggle sets pvpEnabled=false")
+
+	-- Back & Next to Step 4 summary
+	wiz.backBtn:GetScript("OnClick")(wiz.backBtn)
+	AssertEq(wiz.currentPage, 2, "Back returns to Step 2")
+	wiz:GoToPage(4)
+	AssertEq(wiz.stepLabel:GetText(), "Step 4 of 4", "Footer displays Step 4 of 4")
+	AssertEq(wiz.nextBtn.label:GetText(), "Finish", "Last page shows Finish button")
+
+	local sumRows = wiz.pageFrames[4]._children[1]._children
+	AssertEq(sumRows[1].vFs:GetText(), "Nameplate Mode", "Summary reflects Nameplate Mode")
+	AssertEq(sumRows[2].vFs:GetText(), "Always", "Summary reflects Always visibility")
+	AssertEq(sumRows[3].vFs:GetText(), "BUTTON3", "Summary reflects bound CC Wheel key")
+	AssertEq(sumRows[4].vFs:GetText(), "Target", "Summary reflects Target wheel mode")
+	AssertEq(sumRows[5].vFs:GetText(), "Retribution (Leveling)", "Summary reflects Leveling build")
+	AssertEq(sumRows[6].vFs:GetText(), "Disabled", "Summary reflects PvP Disabled")
+
+	-- Finish closes wizard
+	wiz.nextBtn:GetScript("OnClick")(wiz.nextBtn)
+	AssertEq(wiz.frame:IsShown(), false, "Finish closes wizard")
+end)
+
+Test("118. SetupWizard: interactive keybind capture (mouse, modifier combo, ESC cancel, clear)", function()
+	local altDown = false
+	local c = CreateEnv()
+	c.env.IsAltKeyDown = function() return altDown end
+	local wiz = c.ns:GetModule("SetupWizard")
+	wiz:Open(true, 2)
+
+	local slot = wiz.pageFrames[2]._keybindSlot
+	Assert(slot ~= nil, "Step 2 exposes keybind capture slot")
+	local capBtn = slot.captureBtn
+	local clearBtn = slot.clearBtn
+
+	-- Start capture -> ignore bare LSHIFT -> bind MiddleButton -> BUTTON3
+	capBtn:GetScript("OnClick")(capBtn)
+	AssertEq(wiz.capturingSlot, slot, "Click enters keybind capture mode")
+	AssertEq(capBtn._keyboard, true, "Capture enables keyboard listening")
+
+	capBtn:GetScript("OnKeyDown")(capBtn, "LSHIFT")
+	AssertEq(wiz.capturingSlot, slot, "Bare modifier key stays in capture mode")
+
+	capBtn:GetScript("OnMouseDown")(capBtn, "MiddleButton")
+	AssertEq(wiz.capturingSlot, nil, "MiddleButton finishes capture")
+	AssertEq(c.ns:GetModule("CCWheel"):GetBoundKeyLabel(), "BUTTON3", "MiddleButton bound as BUTTON3")
+
+	-- Bind ALT+Q
+	capBtn:GetScript("OnClick")(capBtn)
+	altDown = true
+	capBtn:GetScript("OnKeyDown")(capBtn, "q")
+	altDown = false
+	AssertEq(c.ns:GetModule("CCWheel"):GetBoundKeyLabel(), "ALT-Q", "ALT+q bound as ALT-Q")
+
+	-- ESC cancels capture without overwriting ALT-Q
+	capBtn:GetScript("OnClick")(capBtn)
+	AssertEq(wiz.capturingSlot, slot, "Re-entered capture mode")
+	capBtn:GetScript("OnKeyDown")(capBtn, "ESCAPE")
+	AssertEq(wiz.capturingSlot, nil, "ESCAPE exits capture mode")
+	AssertEq(c.ns:GetModule("CCWheel"):GetBoundKeyLabel(), "ALT-Q", "ESCAPE preserves existing ALT-Q binding")
+
+	-- Clear button removes binding
+	clearBtn:GetScript("OnClick")(clearBtn)
+	AssertEq(c.ns:GetModule("CCWheel"):GetBoundKeyLabel(), nil, "Clear button removes binding")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

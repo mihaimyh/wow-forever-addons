@@ -30,6 +30,8 @@ Reusable WoW: Forever (`16001`) helpers live in **`Shared/`** and are embedded i
   - **Native Settings API**: `AddSectionHeader`, `AddCheckbox`, `AddSlider`, `AddDropdown`, `AddActionButton`, `SyncSetting`.
 - **`Shared/PulseWheel.lua`** (attaches to `ns.PulseWheel`):
   - **Class-agnostic dual mouseover radial wheel**: `PulseWheel.CREATURE_TYPES`, `PulseWheel.IsUnitMatchingCreatureTypes(unit, allowedTypeIDs, allowPlayers)`, and `PulseWheel.Attach(mod, config)` providing a combat-safe cursor radial wheel (`SecureHandlerStateTemplate` + `SecureActionButtonTemplate`), strict mouseover `@focus`/`@target` locking with auto-clear, Masque skinning with zero-taint `SetScale` hover zoom, cooldown/range/OOM/creature-type states, OOC OOR guard + configurable `autoClose`, slash handler, and `mod:RegisterSettings(...)`.
+- **`Shared/PulseWizard.lua`** (attaches to `ns.PulseWizard`):
+  - **Class-agnostic first-run setup wizard**: `PulseWizard.NormalizeCapturedKey(...)`, `PulseWizard.GetCharacterKey()`, and `PulseWizard.Attach(mod, config)` providing an Obsidian Glass & Accent Color multi-step wizard with declarative page items (`cards`, `toggle`, `keybind` with interactive keyboard/mouse capture, `action`, `summary`, `note`), per-character first-run tracking (`wizardSeenByChar`), and combat/cinematic auto-pause & resume.
 - **Adopting in a new addon**:
   1. Add `Libs\PulseCore.lua` (and `Libs\PulseUI.lua` if needed) at the top of `<Addon>/<Addon>.toc` before `Core.lua`.
   2. Run `node scripts/sync-shared.mjs` to copy the files into `<Addon>/Libs/`.

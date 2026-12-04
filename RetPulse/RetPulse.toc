@@ -13,6 +13,7 @@
 Libs\PulseCore.lua
 Libs\PulseUI.lua
 Libs\PulseWheel.lua
+Libs\PulseWizard.lua
 Core.lua
 Keybinds.lua
 WeaponEngine.lua
@@ -27,4 +28,5 @@ FX.lua
 UI.lua
 PortraitRing.lua
 CCWheel.lua
+SetupWizard.lua
 Config.lua
