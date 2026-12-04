@@ -2,6 +2,15 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.6.0] - 2026-12-04
+
+### Added
+- **4-Step First-Run Setup Wizard** (`SetupWizard.lua`):
+  - Obsidian Glass & Holy Gold onboarding wizard running once per character (`wizardSeenByChar`, ~2s after login, never during combat or cinematics with automatic pause and resume on the same step).
+  - Covers HUD layout (`Classic HUD` vs `Nameplate Mode`) & visibility + `Unlock & Move`, interactive click-to-capture CC & Support Wheel keybinding (keyboard keys, modifier combos, Middle-Click/Mouse4/5 + `Clear`), wheel locking & `Auto-close on click`, Talent Advisor preset (`DPS` vs `Leveling`), `PvP Mode` / `Auto-AoE` / `Blessing & Aura reminders` toggles, and a live configuration summary.
+  - Re-open anytime via `/rp setup` (or `/rp wizard`) or **Settings → Setup Wizard → Run Setup Wizard**.
+- **Shared `PulseWizard` library** (`Shared/PulseWizard.lua` → `Libs/PulseWizard.lua`): class-agnostic multi-step wizard engine reusable across any `*Pulse` addon.
+
 ## [2.5.0] - 2026-12-04
 
 ### Added
