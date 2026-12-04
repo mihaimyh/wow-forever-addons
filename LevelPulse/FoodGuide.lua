@@ -116,9 +116,13 @@ local KNOWN_XP_FOOD_NAMES = {
 	-- Include common spelling alias just in case
 	["mithril headed trout"] = true,
 }
+local KNOWN_XP_FOOD_IDS = {}
 for _, b in ipairs(BRACKETS) do
 	for _, f in ipairs(b.foods) do
 		KNOWN_XP_FOOD_NAMES[f.name:lower()] = true
+		if f.itemID then
+			KNOWN_XP_FOOD_IDS[f.itemID] = true
+		end
 	end
 end
 
@@ -150,11 +154,12 @@ function FoodGuide:PreloadBracketItems()
 end
 
 function FoodGuide:ResolveItemDisplay(food)
-	if not food then return nil, "Interface\\Icons\\INV_Misc_Food_15" end
-	local link, icon
+	if not food then return nil, "Interface\\Icons\\INV_Misc_Food_15", nil end
+	local link, icon, localizedName
 	if food.itemID and C_Item and C_Item.GetItemInfo then
 		local ok, name, itemLink, _, _, _, _, _, _, _, tex = pcall(C_Item.GetItemInfo, food.itemID)
-		if ok and ns.IsReadable(name) and type(name) == "string" and name:lower() == food.name:lower() then
+		if ok and ns.IsReadable(name) and type(name) == "string" and name ~= "" then
+			localizedName = name
 			if ns.IsReadable(itemLink) and type(itemLink) == "string" and itemLink ~= "" then
 				link = itemLink
 			end
@@ -169,7 +174,7 @@ function FoodGuide:ResolveItemDisplay(food)
 		local okI, tex = pcall(C_Item.GetItemIconByID, food.itemID)
 		if okI and ns.IsReadable(tex) and tex then icon = tex end
 	end
-	return link, icon or "Interface\\Icons\\INV_Misc_Food_15"
+	return link, icon or "Interface\\Icons\\INV_Misc_Food_15", localizedName or food.name
 end
 
 function FoodGuide:OnLogin()
@@ -191,6 +196,19 @@ function FoodGuide:OnLogin()
 		end
 		self:OnPlayerLevelUp(lvl)
 	end)
+
+	ns:On("GET_ITEM_INFO_RECEIVED", function(_, itemID, success)
+		if success and type(itemID) == "number" and KNOWN_XP_FOOD_IDS[itemID] then
+			local ui = ns:GetModule("UI")
+			if ui and ui.foodDrawer and ui.foodDrawer:IsShown() and ui.RefreshFoodDrawer then
+				ui:RefreshFoodDrawer()
+			end
+		end
+	end)
+end
+
+function FoodGuide:IsKnownXPFoodID(itemID)
+	return type(itemID) == "number" and KNOWN_XP_FOOD_IDS[itemID] == true
 end
 
 function FoodGuide:IsKnownXPFoodName(lowerName)
@@ -240,21 +258,27 @@ function FoodGuide:GetRecommendations(overrideLevel, maxItems, explicitBracketID
 	local nextBracket = self:GetNextBracket(bracket)
 	local profile = self:GetClassProfile()
 	local role = profile.role
-	local bagCounts = (scanner and scanner.items and scanner.items.foodCountsByName) or {}
+	local bagCountsByID = (scanner and scanner.items and scanner.items.foodCountsByID) or {}
+	local bagCountsByName = (scanner and scanner.items and scanner.items.foodCountsByName) or {}
 
 	local roleMatches = {}
 	local universalMatches = {}
 	for _, f in ipairs(bracket.foods) do
-		local link, icon = self:ResolveItemDisplay(f)
+		local link, icon, locName = self:ResolveItemDisplay(f)
+		local displayName = (type(locName) == "string" and locName ~= "") and locName or f.name
+		local inBags = (f.itemID and bagCountsByID[f.itemID])
+			or (ns.Utf8Lower and bagCountsByName[ns.Utf8Lower(displayName)])
+			or bagCountsByName[f.name:lower()]
+			or 0
 		local copy = {
 			itemID = f.itemID,
-			name = f.name,
+			name = displayName,
 			link = link,
 			icon = icon,
 			skill = f.skill,
 			stats = f.stats,
 			source = f.source,
-			inBags = bagCounts[f.name:lower()] or 0,
+			inBags = inBags,
 			isRoleBest = (f.roles[role] == true),
 		}
 		if f.roles[role] then
@@ -275,7 +299,10 @@ function FoodGuide:GetRecommendations(overrideLevel, maxItems, explicitBracketID
 	if #picks >= limit and #universalMatches > 0 then
 		local hasUniversal = false
 		for _, p in ipairs(picks) do
-			if p.name == universalMatches[1].name then hasUniversal = true; break end
+			if (p.itemID and p.itemID == universalMatches[1].itemID) or p.name == universalMatches[1].name then
+				hasUniversal = true
+				break
+			end
 		end
 		if not hasUniversal then
 			picks[limit] = universalMatches[1]
@@ -288,12 +315,12 @@ function FoodGuide:GetRecommendations(overrideLevel, maxItems, explicitBracketID
 		for _, nf in ipairs(nextBracket.foods) do
 			if nf.roles[role] then nextTop = nf; break end
 		end
-		local nLink, nIcon = self:ResolveItemDisplay(nextTop)
+		local nLink, nIcon, nLocName = self:ResolveItemDisplay(nextTop)
 		nextPreview = {
 			unlockLevel = nextBracket.minLevel,
 			title = nextBracket.title,
 			itemID = nextTop and nextTop.itemID,
-			topFood = nextTop and nextTop.name or "Artisan Food",
+			topFood = (type(nLocName) == "string" and nLocName ~= "" and nLocName) or (nextTop and nextTop.name) or "Artisan Food",
 			link = nLink,
 			icon = nIcon,
 			topStats = nextTop and nextTop.stats or "+5% XP",
@@ -325,11 +352,14 @@ local function SetEditBoxFilter(editBox, text)
 end
 
 function FoodGuide:TrySendToActiveUI(food, isShiftClick)
-	if not food or type(food.name) ~= "string" then return nil end
+	if not food then return nil end
 	local link = food.link
+	local rLink, _, rName = self:ResolveItemDisplay(food)
 	if not link then
-		link = self:ResolveItemDisplay(food)
+		link = rLink
 	end
+	local searchName = (type(food.name) == "string" and food.name ~= "") and food.name or rName
+	if type(searchName) ~= "string" or searchName == "" then return nil end
 
 	-- 1. Active Chat EditBox (Shift-Click inserts clickable itemLink or food name)
 	if isShiftClick and ChatEdit_GetActiveWindow then
@@ -338,7 +368,7 @@ function FoodGuide:TrySendToActiveUI(food, isShiftClick)
 			if ChatEdit_InsertLink and link then
 				pcall(ChatEdit_InsertLink, link)
 			elseif activeChat.Insert then
-				pcall(activeChat.Insert, activeChat, link or food.name)
+				pcall(activeChat.Insert, activeChat, link or searchName)
 			end
 			return "chat"
 		end
@@ -349,9 +379,9 @@ function FoodGuide:TrySendToActiveUI(food, isShiftClick)
 		local searchBar = AuctionHouseFrame.SearchBar
 		if searchBar then
 			if searchBar.SearchBox then
-				SetEditBoxFilter(searchBar.SearchBox, food.name)
+				SetEditBoxFilter(searchBar.SearchBox, searchName)
 			elseif searchBar.SetSearchText then
-				pcall(searchBar.SetSearchText, searchBar, food.name)
+				pcall(searchBar.SetSearchText, searchBar, searchName)
 			end
 			if searchBar.StartSearch then
 				pcall(searchBar.StartSearch, searchBar)
@@ -360,14 +390,14 @@ function FoodGuide:TrySendToActiveUI(food, isShiftClick)
 		end
 		if C_AuctionHouse and C_AuctionHouse.SendBrowseQuery then
 			pcall(C_AuctionHouse.SendBrowseQuery, {
-				searchString = food.name,
+				searchString = searchName,
 				sorts = {},
 				filters = {},
 			})
 			return "ah"
 		end
 	elseif BrowseName and BrowseName.IsVisible and BrowseName:IsVisible() then
-		SetEditBoxFilter(BrowseName, food.name)
+		SetEditBoxFilter(BrowseName, searchName)
 		if AuctionFrameBrowse_Search then pcall(AuctionFrameBrowse_Search) end
 		return "ah"
 	end
@@ -379,10 +409,10 @@ function FoodGuide:TrySendToActiveUI(food, isShiftClick)
 			and ProfessionsFrame.CraftingPage.RecipeList.SearchBox
 		local acted = false
 		if searchBox then
-			acted = SetEditBoxFilter(searchBox, food.name)
+			acted = SetEditBoxFilter(searchBox, searchName)
 		end
 		if C_Spell and C_Spell.GetSpellIDForSpellIdentifier and C_TradeSkillUI and C_TradeSkillUI.OpenRecipe then
-			local okS, spellID = pcall(C_Spell.GetSpellIDForSpellIdentifier, food.name)
+			local okS, spellID = pcall(C_Spell.GetSpellIDForSpellIdentifier, searchName)
 			if okS and ns.IsReadable(spellID) and type(spellID) == "number" then
 				pcall(C_TradeSkillUI.OpenRecipe, spellID)
 				acted = true
@@ -391,7 +421,7 @@ function FoodGuide:TrySendToActiveUI(food, isShiftClick)
 		if acted then return "cooking" end
 	elseif TradeSkillFrame and TradeSkillFrame.IsShown and TradeSkillFrame:IsShown() then
 		local box = TradeSkillFrameSearchBox or TradeSkillFrameEditBox
-		if SetEditBoxFilter(box, food.name) then
+		if SetEditBoxFilter(box, searchName) then
 			return "cooking"
 		end
 	end

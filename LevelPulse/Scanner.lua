@@ -9,14 +9,10 @@ local Scanner = ns:NewModule("Scanner")
 --      Student Fodder, Campfire Kits, Elixirs, Sharpening/Weightstones)
 --   3. Known Campfire spells (Expert / Journeyman / Basic Campfire) & Weapon Enchants
 
-local CAMPFIRE_NEARBY_ID = 1283391
-local SLEEPING_BAG_ID = 216645
-local STUDENT_FODDER_ID = 216619
-
 local CAMPFIRE_SPELLS = {
-	"Expert Campfire",
-	"Journeyman Campfire",
-	"Basic Campfire",
+	{ name = "Expert Campfire" },
+	{ name = "Journeyman Campfire" },
+	{ idKey = "BASIC_CAMPFIRE_SPELL_ID", nameKey = "BASIC_CAMPFIRE", fallback = "Basic Campfire" },
 }
 
 local CAMP_BUFF_KEYWORDS = {
@@ -34,6 +30,7 @@ local CAMP_BUFF_KEYWORDS = {
 function Scanner:OnInitialize()
 	self.itemMetaCache = {}
 	self.auraTipCache = {}
+	self.elixirSpellIDs = {}
 	self.auras = {
 		wellFed = false,
 		wellFedXP = 0,
@@ -60,6 +57,7 @@ function Scanner:OnInitialize()
 		bestFood = nil,
 		cheapestFood = nil,
 		plainFoodCount = 0,
+		foodCountsByID = {},
 		foodCountsByName = {},
 		sleepingBag = nil,
 		studentFodder = nil,
@@ -139,7 +137,7 @@ local function ExtractAuraTooltip(index, spellId, stacks, auraCache)
 		if type(line) == "table" and not ns.IsSecret(line) then
 			local okL, lt = pcall(function() return line.leftText end)
 			if okL and ns.IsReadable(lt) and type(lt) == "string" and lt ~= "" then
-				chunks[#chunks + 1] = lt:lower()
+				chunks[#chunks + 1] = ns.Utf8Lower(lt)
 			end
 		end
 	end
@@ -161,14 +159,28 @@ local XP_TOOLTIP_PATTERNS = {
 }
 
 local function ParseXPPercentFromTooltip(tipLower)
-	if not tipLower or tipLower:find("experience", 1, true) == nil then
-		return nil
+	if not tipLower then return nil end
+	if tipLower:find("experience", 1, true) ~= nil then
+		for _, pat in ipairs(XP_TOOLTIP_PATTERNS) do
+			local raw = tipLower:match(pat)
+			local n = raw and tonumber(raw) or nil
+			if n and n >= 1 and n <= 100 then
+				return n
+			end
+		end
 	end
-	for _, pat in ipairs(XP_TOOLTIP_PATTERNS) do
-		local raw = tipLower:match(pat)
-		local n = raw and tonumber(raw) or nil
-		if n and n >= 1 and n <= 100 then
-			return n
+	local keywords = ns.GetLocalizedXPKeywords and ns.GetLocalizedXPKeywords() or { "experience" }
+	for _, kw in ipairs(keywords) do
+		if tipLower:find(kw, 1, true) ~= nil then
+			for line in tipLower:gmatch("[^\n]+") do
+				if line:find(kw, 1, true) ~= nil then
+					local raw = line:match("(%d+)%%")
+					local n = raw and tonumber(raw) or nil
+					if n and n >= 1 and n <= 100 then
+						return n
+					end
+				end
+			end
 		end
 	end
 	return nil
@@ -203,6 +215,23 @@ function Scanner:ScanAuras()
 		extraXPName = nil,
 	}
 
+	local sp = ns.SPELLS or {}
+	local wellFedLoc = sp.WELL_FED and ns.Utf8Lower(sp.WELL_FED)
+	local wellRestedLoc = sp.WELL_RESTED and ns.Utf8Lower(sp.WELL_RESTED)
+	local campfireNearbyLoc = sp.CAMPFIRE_NEARBY and ns.Utf8Lower(sp.CAMPFIRE_NEARBY)
+	local foodLoc = sp.FOOD and ns.Utf8Lower(sp.FOOD)
+	local cozyFireLoc = sp.COZY_FIRE and ns.Utf8Lower(sp.COZY_FIRE)
+
+	local bagLoc
+	if self.items and self.items.sleepingBag and type(self.items.sleepingBag.name) == "string" then
+		bagLoc = ns.Utf8Lower(self.items.sleepingBag.name)
+	elseif ns.SLEEPING_BAG_ITEM_ID and C_Item and C_Item.GetItemInfo then
+		local okB, bName = pcall(C_Item.GetItemInfo, ns.SLEEPING_BAG_ITEM_ID)
+		if okB and ns.IsReadable(bName) and type(bName) == "string" and bName ~= "" then
+			bagLoc = ns.Utf8Lower(bName)
+		end
+	end
+
 	local sawSecret = false
 	local debugAuras = {}
 	for i = 1, 40 do
@@ -228,7 +257,7 @@ function Scanner:ScanAuras()
 		end
 
 		if type(name) == "string" and name ~= "" then
-			local lower = name:lower()
+			local lower = ns.Utf8Lower(name)
 			local rem = 0
 			if okExp and ns.IsReadable(exp) and type(exp) == "number" and exp > now then
 				rem = exp - now
@@ -243,14 +272,30 @@ function Scanner:ScanAuras()
 			debugAuras[#debugAuras + 1] = string.format("%s[%s] rem=%.0fs st=%d xp=%s",
 				name, tostring(id or "?"), rem, stacks, tostring(xpPct or 0))
 
-			local isWellFedName = lower:find("well fed", 1, true) ~= nil or lower:find("gourmand", 1, true) ~= nil
-			local isWellRestedName = lower:find("well%-rested") ~= nil or lower:find("well rested", 1, true) ~= nil
-			local isSleepingBagChannel = (lower:find("sleeping bag", 1, true) ~= nil) and (rem >= 99999 or rem <= 0)
-			local isSleepingBagTimed = (lower:find("sleeping bag", 1, true) ~= nil) and rem > 0 and rem < 99999
+			local isSleepingBagName = (bagLoc and bagLoc ~= "" and lower:find(bagLoc, 1, true) ~= nil)
+				or lower:find("sleeping bag", 1, true) ~= nil
+			local isSleepingBagChannel = isSleepingBagName and (rem >= 99999 or rem <= 0)
+			local isSleepingBagTimed = isSleepingBagName and rem > 0 and rem < 99999
+			local isWellFedName = (id and ns.WELL_FED_SPELL_IDS and ns.WELL_FED_SPELL_IDS[id] == true)
+				or (wellFedLoc and wellFedLoc ~= "" and lower:find(wellFedLoc, 1, true) ~= nil)
+				or lower:find("well fed", 1, true) ~= nil
+				or lower:find("gourmand", 1, true) ~= nil
+			local isWellRestedName = (id and ns.WELL_RESTED_SPELL_IDS and ns.WELL_RESTED_SPELL_IDS[id] == true)
+				or (wellRestedLoc and wellRestedLoc ~= "" and lower:find(wellRestedLoc, 1, true) ~= nil)
+				or lower:find("well%-rested") ~= nil
+				or lower:find("well rested", 1, true) ~= nil
+			local isElixirAura = (id and ((ns.ELIXIR_SPELL_IDS and ns.ELIXIR_SPELL_IDS[id] == true)
+				or (self.elixirSpellIDs and self.elixirSpellIDs[id] == true)))
+				or lower:find("^elixir of ") ~= nil
+				or lower:find("^flask of ") ~= nil
 
-			if id == CAMPFIRE_NEARBY_ID or lower:find("campfire nearby", 1, true) ~= nil then
+			if id == ns.CAMPFIRE_NEARBY_SPELL_ID
+				or (campfireNearbyLoc and campfireNearbyLoc ~= "" and lower:find(campfireNearbyLoc, 1, true) ~= nil)
+				or lower:find("campfire nearby", 1, true) ~= nil then
 				nextState.campfireNearby = true
-			elseif lower == "food" or lower == "food & drink" or lower:find("^eating") ~= nil then
+			elseif (id and ns.EATING_SPELL_IDS and ns.EATING_SPELL_IDS[id] == true)
+				or (foodLoc and foodLoc ~= "" and lower == foodLoc)
+				or lower == "food" or lower == "food & drink" or lower:find("^eating") ~= nil then
 				nextState.eating = true
 				nextState.eatingRemaining = rem
 			elseif isSleepingBagChannel then
@@ -270,23 +315,34 @@ function Scanner:ScanAuras()
 				if rem > nextState.wellRestedRemaining then
 					nextState.wellRestedRemaining = rem
 				end
-			elseif lower:find("^elixir of ") ~= nil or lower:find("^flask of ") ~= nil then
+			elseif isElixirAura then
 				nextState.elixirActive = true
 				if rem > nextState.elixirRemaining then
 					nextState.elixirRemaining = rem
 				end
 			else
 				local matchedCamp = false
-				for _, kw in ipairs(CAMP_BUFF_KEYWORDS) do
-					if lower:find(kw, 1, true) ~= nil then
-						matchedCamp = true
-						nextState.campBuff = true
-						nextState.campBuffName = name
-						nextState.campBuffTip = tip
-						if rem > nextState.campBuffRemaining then
-							nextState.campBuffRemaining = rem
+				if (id and ns.CAMP_BUFF_SPELL_IDS and ns.CAMP_BUFF_SPELL_IDS[id] == true)
+					or (cozyFireLoc and cozyFireLoc ~= "" and lower:find(cozyFireLoc, 1, true) ~= nil) then
+					matchedCamp = true
+					nextState.campBuff = true
+					nextState.campBuffName = name
+					nextState.campBuffTip = tip
+					if rem > nextState.campBuffRemaining then
+						nextState.campBuffRemaining = rem
+					end
+				else
+					for _, kw in ipairs(CAMP_BUFF_KEYWORDS) do
+						if lower:find(kw, 1, true) ~= nil then
+							matchedCamp = true
+							nextState.campBuff = true
+							nextState.campBuffName = name
+							nextState.campBuffTip = tip
+							if rem > nextState.campBuffRemaining then
+								nextState.campBuffRemaining = rem
+							end
+							break
 						end
-						break
 					end
 				end
 				if xpPct and xpPct > 0 then
@@ -382,7 +438,7 @@ local function ExtractTooltipText(bag, slot, itemID)
 		if type(line) == "table" and not ns.IsSecret(line) then
 			local okL, lt = pcall(function() return line.leftText end)
 			if okL and ns.IsReadable(lt) and type(lt) == "string" and lt ~= "" then
-				chunks[#chunks + 1] = lt:lower()
+				chunks[#chunks + 1] = ns.Utf8Lower(lt)
 			end
 		end
 	end
@@ -394,9 +450,9 @@ function Scanner:ClassifyItem(bag, slot, itemID, fallbackIcon)
 	local cached = self.itemMetaCache[itemID]
 	if cached then return cached end
 
-	local itemName, itemLevel, itemMinLevel, itemTexture, sellPrice, classID
+	local itemName, itemLevel, itemMinLevel, itemTexture, sellPrice, classID, subClassID, itemSpellID
 	if C_Item and C_Item.GetItemInfo then
-		local ok, name, _, _, ilvl, minLvl, _, _, _, _, tex, price, clsID = pcall(C_Item.GetItemInfo, itemID)
+		local ok, name, _, _, ilvl, minLvl, _, _, _, _, tex, price, clsID, subClsID = pcall(C_Item.GetItemInfo, itemID)
 		if ok and ns.IsReadable(name) and type(name) == "string" and name ~= "" then
 			itemName = name
 			itemLevel = (ns.IsReadable(ilvl) and type(ilvl) == "number") and ilvl or 1
@@ -404,6 +460,13 @@ function Scanner:ClassifyItem(bag, slot, itemID, fallbackIcon)
 			itemTexture = (ns.IsReadable(tex) and tex) or nil
 			sellPrice = (ns.IsReadable(price) and type(price) == "number") and price or 0
 			classID = (ns.IsReadable(clsID) and type(clsID) == "number") and clsID or nil
+			subClassID = (ns.IsReadable(subClsID) and type(subClsID) == "number") and subClsID or nil
+		end
+	end
+	if C_Item and C_Item.GetItemSpell then
+		local okSp, _, spID = pcall(C_Item.GetItemSpell, itemID)
+		if okSp and ns.IsReadable(spID) and type(spID) == "number" then
+			itemSpellID = spID
 		end
 	end
 	if not itemTexture and C_Item and C_Item.GetItemIconByID then
@@ -424,42 +487,57 @@ function Scanner:ClassifyItem(bag, slot, itemID, fallbackIcon)
 		return nil
 	end
 
-	local lowerName = itemName:lower()
+	local lowerName = ns.Utf8Lower(itemName)
 	local kind = "other"
 
-	if itemID == SLEEPING_BAG_ID or lowerName:find("cozy sleeping bag", 1, true) ~= nil then
+	if itemID == ns.SLEEPING_BAG_ITEM_ID
+		or (itemID == ns.SLEEPING_BAG_LEGACY_ID and classID ~= 5)
+		or lowerName:find("cozy sleeping bag", 1, true) ~= nil then
 		kind = "sleeping_bag"
-	elseif itemID == STUDENT_FODDER_ID or lowerName:find("student fodder", 1, true) ~= nil then
+	elseif itemID == ns.STUDENT_FODDER_ITEM_ID or lowerName:find("student fodder", 1, true) ~= nil then
 		kind = "student_fodder"
 	elseif lowerName:find("campfire kit", 1, true) ~= nil then
 		kind = "campfire_kit"
-	elseif lowerName:find("^elixir of ") ~= nil then
+	elseif (classID == 0 and (subClassID == 2 or subClassID == 3))
+		or lowerName:find("^elixir of ") ~= nil
+		or lowerName:find("^flask of ") ~= nil then
 		kind = "elixir"
-	elseif lowerName:find("sharpening stone", 1, true) ~= nil or lowerName:find("weightstone", 1, true) ~= nil then
+	elseif (ns.WEAPON_STONE_ITEM_IDS and ns.WEAPON_STONE_ITEM_IDS[itemID] == true)
+		or (classID == 0 and subClassID == 6)
+		or lowerName:find("sharpening stone", 1, true) ~= nil
+		or lowerName:find("weightstone", 1, true) ~= nil then
 		kind = "weapon_stone"
 	elseif classID == nil or classID == 0 or classID == 15 then
 		local fg = ns:GetModule("FoodGuide")
-		local isCuratedXPFood = fg and fg.IsKnownXPFoodName and fg:IsKnownXPFoodName(lowerName)
-		local tip = ExtractTooltipText(bag, slot, itemID)
-		if not tip and not isCuratedXPFood then
-			-- Tooltip lines not streamed from client yet: do not poison itemMetaCache with "other".
-			if C_Item and C_Item.RequestLoadItemDataByID then
-				pcall(C_Item.RequestLoadItemDataByID, itemID)
-			end
-			self:ScheduleTooltipRetry()
-			return nil
-		end
+		local isCuratedXPFood = (fg and fg.IsKnownXPFoodID and fg:IsKnownXPFoodID(itemID))
+			or (fg and fg.IsKnownXPFoodName and fg:IsKnownXPFoodName(lowerName))
 		if isCuratedXPFood then
 			kind = "xp_food"
-		elseif tip then
-			local isFoodUse = tip:find("restores", 1, true) ~= nil or tip:find("eating", 1, true) ~= nil or tip:find("well fed", 1, true) ~= nil
-			local givesXPOrBuff = tip:find("well fed", 1, true) ~= nil
+		else
+			local tip = ExtractTooltipText(bag, slot, itemID)
+			if not tip then
+				-- Tooltip lines not streamed from client yet: do not poison itemMetaCache with "other".
+				if C_Item and C_Item.RequestLoadItemDataByID then
+					pcall(C_Item.RequestLoadItemDataByID, itemID)
+				end
+				self:ScheduleTooltipRetry()
+				return nil
+			end
+			local wellFedLoc = ns.SPELLS and ns.SPELLS.WELL_FED and ns.Utf8Lower(ns.SPELLS.WELL_FED)
+			local hasWellFedText = (wellFedLoc and wellFedLoc ~= "" and tip:find(wellFedLoc, 1, true) ~= nil)
+				or tip:find("well fed", 1, true) ~= nil
+				or tip:find("gourmand", 1, true) ~= nil
+			local hasLocalizedXP = (ParseXPPercentFromTooltip(tip) ~= nil)
 				or tip:find("experience", 1, true) ~= nil
 				or tip:find("if you spend at least", 1, true) ~= nil
-				or tip:find("gourmand", 1, true) ~= nil
-			if isFoodUse and givesXPOrBuff then
+			local isFoodSpell = (itemSpellID and ns.EATING_SPELL_IDS and ns.EATING_SPELL_IDS[itemSpellID] == true)
+			local isDrinkSpell = (itemSpellID and ns.DRINK_SPELL_IDS and ns.DRINK_SPELL_IDS[itemSpellID] == true)
+			local isFoodClass = isFoodSpell or (classID == 0 and subClassID == 5 and not isDrinkSpell)
+			local isFoodUse = isFoodClass or hasWellFedText or tip:find("restores", 1, true) ~= nil or tip:find("eating", 1, true) ~= nil
+
+			if isFoodUse and (hasWellFedText or hasLocalizedXP) then
 				kind = "xp_food"
-			elseif isFoodUse and tip:find("must remain seated while eating", 1, true) ~= nil then
+			elseif isFoodSpell or (isFoodUse and tip:find("must remain seated while eating", 1, true) ~= nil) then
 				kind = "plain_food"
 			end
 		end
@@ -472,6 +550,7 @@ function Scanner:ClassifyItem(bag, slot, itemID, fallbackIcon)
 		itemLevel = itemLevel or 1,
 		minLevel = itemMinLevel or 0,
 		sellPrice = sellPrice or 0,
+		spellID = itemSpellID,
 		kind = kind,
 	}
 	self.itemMetaCache[itemID] = meta
@@ -511,6 +590,7 @@ function Scanner:ScanBagsAndSpells()
 										itemLevel = meta.itemLevel,
 										minLevel = meta.minLevel,
 										sellPrice = meta.sellPrice,
+										spellID = meta.spellID,
 										kind = meta.kind,
 										count = 0,
 										bag = bag,
@@ -530,6 +610,7 @@ function Scanner:ScanBagsAndSpells()
 	end
 
 	local foods = {}
+	local foodCountsByID = {}
 	local foodCountsByName = {}
 	local plainFoodCount = 0
 	local sleepingBag, studentFodder, campfireKit, elixir, weaponStone
@@ -538,8 +619,9 @@ function Scanner:ScanBagsAndSpells()
 		local ready = IsItemCooldownReady(entry.id)
 		entry.ready = ready
 		if entry.kind == "xp_food" then
-			local ln = entry.name and entry.name:lower()
-			if ln then
+			foodCountsByID[entry.id] = (foodCountsByID[entry.id] or 0) + (entry.count or 0)
+			local ln = entry.name and ns.Utf8Lower(entry.name)
+			if ln and ln ~= "" then
 				foodCountsByName[ln] = (foodCountsByName[ln] or 0) + (entry.count or 0)
 			end
 			if ready then
@@ -555,8 +637,11 @@ function Scanner:ScanBagsAndSpells()
 			if not campfireKit or entry.itemLevel > campfireKit.itemLevel then
 				campfireKit = entry
 			end
-		elseif entry.kind == "elixir" and ready then
-			if not elixir or entry.minLevel > elixir.minLevel or entry.itemLevel > elixir.itemLevel then
+		elseif entry.kind == "elixir" then
+			if entry.spellID then
+				self.elixirSpellIDs[entry.spellID] = true
+			end
+			if ready and (not elixir or entry.minLevel > elixir.minLevel or entry.itemLevel > elixir.itemLevel) then
 				elixir = entry
 			end
 		elseif entry.kind == "weapon_stone" and ready then
@@ -586,6 +671,7 @@ function Scanner:ScanBagsAndSpells()
 		bestFood = bestFood,
 		cheapestFood = cheapestFood,
 		plainFoodCount = plainFoodCount,
+		foodCountsByID = foodCountsByID,
 		foodCountsByName = foodCountsByName,
 		sleepingBag = sleepingBag,
 		studentFodder = studentFodder,
@@ -596,34 +682,70 @@ function Scanner:ScanBagsAndSpells()
 
 	-- Known Cooking Campfire spells (Expert -> Journeyman -> Basic)
 	self.campfireSpell = nil
-	if C_Spell and C_Spell.GetSpellIDForSpellIdentifier and C_SpellBook and C_SpellBook.IsSpellKnown then
-		for _, spellName in ipairs(CAMPFIRE_SPELLS) do
-			local okId, spellID = pcall(C_Spell.GetSpellIDForSpellIdentifier, spellName)
-			if okId and ns.IsReadable(spellID) and type(spellID) == "number" then
-				local okK, known = pcall(C_SpellBook.IsSpellKnown, spellID)
+	if C_SpellBook and C_SpellBook.IsSpellKnown then
+		for _, cand in ipairs(CAMPFIRE_SPELLS) do
+			local candID = cand.idKey and ns[cand.idKey] or nil
+			local candName = (cand.nameKey and ns.SPELLS and ns.SPELLS[cand.nameKey]) or cand.name or cand.fallback
+			local spellID, resolvedName
+
+			if candID then
+				local okK, known = pcall(C_SpellBook.IsSpellKnown, candID)
 				if okK and ns.IsReadable(known) and known == true then
-					local usable = true
-					if C_Spell.IsSpellUsable then
-						local okU, u = pcall(C_Spell.IsSpellUsable, spellName)
-						if okU and ns.IsReadable(u) then usable = (u == true) end
+					spellID = candID
+					resolvedName = (ns.GetSpellNameByID and ns.GetSpellNameByID(candID)) or candName
+				end
+			end
+			if not spellID and candName and C_Spell and C_Spell.GetSpellIDForSpellIdentifier then
+				local okId, foundID = pcall(C_Spell.GetSpellIDForSpellIdentifier, candName)
+				if okId and ns.IsReadable(foundID) and type(foundID) == "number" then
+					local okK, known = pcall(C_SpellBook.IsSpellKnown, foundID)
+					if okK and ns.IsReadable(known) and known == true then
+						spellID = foundID
+						resolvedName = (ns.GetSpellNameByID and ns.GetSpellNameByID(foundID)) or candName
 					end
-					local cdReady = true
-					if C_Spell.GetSpellCooldown then
-						local okC, cd = pcall(C_Spell.GetSpellCooldown, spellName)
-						if okC and type(cd) == "table" and ns.IsReadable(cd.startTime) and ns.IsReadable(cd.duration) then
-							if cd.duration > 0 and (cd.startTime + cd.duration - GetTime()) > 1.0 then
-								cdReady = false
-							end
+				end
+			end
+
+			if spellID and resolvedName then
+				local usable = true
+				if C_Spell and C_Spell.IsSpellUsable then
+					local okU, u = pcall(C_Spell.IsSpellUsable, resolvedName)
+					if okU and ns.IsReadable(u) then
+						usable = (u == true)
+					else
+						local okU2, u2 = pcall(C_Spell.IsSpellUsable, spellID)
+						if okU2 and ns.IsReadable(u2) then usable = (u2 == true) end
+					end
+				end
+				local cdReady = true
+				if C_Spell and C_Spell.GetSpellCooldown then
+					local okC, cd = pcall(C_Spell.GetSpellCooldown, resolvedName)
+					if (not okC or type(cd) ~= "table") then
+						okC, cd = pcall(C_Spell.GetSpellCooldown, spellID)
+					end
+					if okC and type(cd) == "table" and ns.IsReadable(cd.startTime) and ns.IsReadable(cd.duration) then
+						if cd.duration > 0 and (cd.startTime + cd.duration - GetTime()) > 1.0 then
+							cdReady = false
 						end
 					end
-					if usable and cdReady then
-						local tex = C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(spellName) or "Interface\\Icons\\Spell_Fire_Fire"
-						self.campfireSpell = {
-							name = spellName,
-							icon = (ns.IsReadable(tex) and tex) or "Interface\\Icons\\Spell_Fire_Fire",
-						}
-						break
+				end
+				if usable and cdReady then
+					local tex
+					if C_Spell and C_Spell.GetSpellTexture then
+						local okT, t = pcall(C_Spell.GetSpellTexture, resolvedName)
+						if okT and ns.IsReadable(t) and t then
+							tex = t
+						else
+							local okT2, t2 = pcall(C_Spell.GetSpellTexture, spellID)
+							if okT2 and ns.IsReadable(t2) and t2 then tex = t2 end
+						end
 					end
+					self.campfireSpell = {
+						id = spellID,
+						name = resolvedName,
+						icon = tex or "Interface\\Icons\\Spell_Fire_Fire",
+					}
+					break
 				end
 			end
 		end

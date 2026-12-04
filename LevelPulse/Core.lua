@@ -6,6 +6,126 @@ local addonName, ns = ...
 ns.printColor = "efc761"
 ns.MAX_LEVEL = 60
 
+-------------------------------------------------------------------------------
+-- Locale-safe UTF-8 case folding & verified WoW: Forever 16001 spell/item IDs
+-------------------------------------------------------------------------------
+function ns.Utf8Lower(str)
+	if type(str) ~= "string" then return "" end
+	local s = str:lower()
+	-- Latin-1 Supplement (U+00C0..U+00DE -> U+00E0..U+00FE, excluding U+00D7 multiplication sign)
+	s = s:gsub("\195([\128-\158])", function(c)
+		local b = string.byte(c)
+		if b == 151 then return "\195\151" end
+		return string.char(195, b + 32)
+	end)
+	-- Cyrillic capital Yo (U+0401 -> U+0451)
+	s = s:gsub("\208\129", "\209\145")
+	-- Cyrillic capitals (U+0410..U+042F -> U+0430..U+044F)
+	s = s:gsub("\208([\144-\175])", function(c)
+		local b = string.byte(c)
+		if b <= 159 then
+			return string.char(208, b + 32)
+		end
+		return string.char(209, b - 32)
+	end)
+	return s
+end
+
+ns.CAMPFIRE_NEARBY_SPELL_ID = 1283391
+ns.BASIC_CAMPFIRE_SPELL_ID = 818
+
+ns.WELL_FED_SPELL_IDS = {
+	[1248421] = true,
+	[19705] = true, [19706] = true, [19708] = true, [19709] = true,
+	[19710] = true, [19711] = true,
+	[24799] = true, [24800] = true, [24870] = true, [25694] = true, [25941] = true,
+}
+
+ns.WELL_RESTED_SPELL_IDS = {
+	[429959] = true,
+	[436586] = true,
+}
+
+ns.EATING_SPELL_IDS = {
+	[433] = true, [434] = true, [435] = true,
+	[1127] = true, [1129] = true, [1131] = true,
+	[2639] = true, [25700] = true,
+}
+
+ns.DRINK_SPELL_IDS = {
+	[430] = true, [431] = true, [432] = true,
+	[1133] = true, [1135] = true, [1137] = true,
+	[22734] = true, [25696] = true,
+}
+
+ns.CAMP_BUFF_SPELL_IDS = {
+	[7353] = true,
+	[1229741] = true,
+}
+
+ns.ELIXIR_SPELL_IDS = {
+	[17538] = true, [17626] = true, [17627] = true, [17628] = true, [17629] = true,
+	[11348] = true, [11390] = true, [17539] = true, [11405] = true, [11406] = true,
+	[11334] = true, [3593] = true, [11328] = true, [2374] = true, [3164] = true,
+	[3160] = true, [3220] = true, [3219] = true, [2367] = true, [11396] = true,
+	[17535] = true, [24363] = true, [26276] = true, [21920] = true, [11474] = true,
+	[24382] = true, [17537] = true, [24361] = true, [3222] = true, [3223] = true,
+	[11319] = true,
+}
+
+ns.SLEEPING_BAG_ITEM_ID = 211527
+ns.SLEEPING_BAG_LEGACY_ID = 216645 -- Live Forever 216645 is Mote of Darkness (classID=5); only accept when classID~=5
+ns.STUDENT_FODDER_ITEM_ID = 216619
+
+ns.WEAPON_STONE_ITEM_IDS = {
+	[2862] = true, [2863] = true, [2871] = true, [7964] = true,
+	[12404] = true, [18262] = true, [23122] = true,
+	[3239] = true, [3240] = true, [3241] = true, [7965] = true, [12643] = true,
+}
+
+ns.SPELLS = {}
+
+local function ResolveFirst(ids, fallback)
+	if ns.GetSpellNameByID then
+		for _, id in ipairs(ids) do
+			local name = ns.GetSpellNameByID(id)
+			if type(name) == "string" and name ~= "" then
+				return name
+			end
+		end
+	end
+	return fallback
+end
+
+function ns.ResolveSpells()
+	ns.SPELLS.BASIC_CAMPFIRE = ResolveFirst({ 818 }, "Basic Campfire")
+	ns.SPELLS.WELL_FED = ResolveFirst({ 1248421, 19705 }, "Well Fed")
+	ns.SPELLS.WELL_RESTED = ResolveFirst({ 429959, 436586 }, "Well-Rested")
+	ns.SPELLS.CAMPFIRE_NEARBY = ResolveFirst({ 1283391 }, "Campfire Nearby")
+	ns.SPELLS.FOOD = ResolveFirst({ 433, 25700 }, "Food")
+	ns.SPELLS.COZY_FIRE = ResolveFirst({ 7353 }, "Cozy Fire")
+end
+
+function ns.GetLocalizedXPKeywords()
+	local out = {}
+	local seen = {}
+	local function add(raw)
+		if not ns.IsReadable(raw) or type(raw) ~= "string" then return end
+		local clean = raw:gsub("[:：%.%!%?]+$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+		local low = ns.Utf8Lower(clean)
+		if low ~= "" and #low >= 2 and not seen[low] then
+			seen[low] = true
+			out[#out + 1] = low
+		end
+	end
+	add("experience")
+	add(EXPERIENCE_COLON)
+	add(XP)
+	return out
+end
+
+ns.ResolveSpells()
+
 local DEFAULTS = {
 	enabled = true,
 	locked = true,
@@ -55,10 +175,12 @@ ns:On("ADDON_LOADED", function(_, loadedName)
 	ns.char = LevelPulseCharDB
 	ns.db.lastLoad = date("%Y-%m-%d %H:%M:%S")
 
+	ns.ResolveSpells()
 	ns:InitModules("OnInitialize", false)
 end)
 
 ns:On("PLAYER_LOGIN", function()
+	ns.ResolveSpells()
 	ns:InitModules("OnLogin", false)
 end)
 

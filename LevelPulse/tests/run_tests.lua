@@ -52,6 +52,11 @@ local function CreateEnv(opts)
 	end
 
 	local itemCatalog = {}
+	if opts.itemCatalog then
+		for id, item in pairs(opts.itemCatalog) do
+			itemCatalog[id] = item
+		end
+	end
 	for b, slots in pairs(bagItems) do
 		for s, item in pairs(slots) do
 			itemCatalog[item.itemID] = item
@@ -185,6 +190,11 @@ local function CreateEnv(opts)
 		LevelPulseDB = opts.savedDB,
 		LevelPulseCharDB = opts.savedCharDB,
 	}
+	if opts.globals then
+		for k, v in pairs(opts.globals) do
+			env[k] = v
+		end
+	end
 
 	function env.strtrim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 	function env.date() return "2026-11-26 23:30:00" end
@@ -256,7 +266,12 @@ local function CreateEnv(opts)
 		GetItemInfo = function(itemID)
 			local it = itemCatalog[itemID]
 			if not it then return nil end
-			return it.name, "link", 1, it.itemLevel or 10, it.minLevel or 0, "Consumable", "Food & Drink", 20, "", it.icon or "tex:food", it.sellPrice or 10, it.classID or 0, 0
+			return it.name, it.link or "link", 1, it.itemLevel or 10, it.minLevel or 0, "Consumable", "Food & Drink", 20, "", it.icon or "tex:food", it.sellPrice or 10, it.classID or 0, it.subClassID or 0
+		end,
+		GetItemSpell = function(itemID)
+			local it = itemCatalog[itemID]
+			if not it or not it.itemSpellID then return nil end
+			return it.itemSpellName or "Spell", it.itemSpellID
 		end,
 		GetItemCooldown = function(itemID)
 			local it = itemCatalog[itemID]
@@ -286,8 +301,11 @@ local function CreateEnv(opts)
 		end,
 	}
 
+	local spellById = opts.spellById or {}
 	env.C_Spell = {
 		GetSpellIDForSpellIdentifier = function(name) return knownSpells[name] end,
+		GetSpellInfo = function(id) return spellById[id] and { name = spellById[id] } or nil end,
+		GetSpellName = function(id) return spellById[id] end,
 		GetSpellTexture = function(name) return "tex:" .. tostring(name) end,
 		IsSpellUsable = function(name) return knownSpells[name] ~= nil end,
 		GetSpellCooldown = function() return { startTime = 0, duration = 0 } end,
@@ -1146,6 +1164,151 @@ Test("16. EMA Telemetry: warmup, frozen between XP, stationary Idle & AFK/Inn/Ta
 	cReload.env.SlashCmdList.LEVELPULSE("resetxp")
 	AssertEq(telReload:GetXPPerHour(), 0, "/lp resetxp resets live XP/hr to 0")
 	AssertEq(cReload.env.LevelPulseCharDB.telemetry, nil, "/lp resetxp clears saved telemetry state")
+end)
+
+Test("17. Non-English (ruRU) client support: auras, Campfire spell, and bag item classification without English strings", function()
+	local ruSpells = {
+		[818] = "Костер",
+		[1248421] = "Сытость",
+		[429959] = "Отдохнувший",
+		[433] = "Еда",
+		[1283391] = "Костер поблизости",
+		[7353] = "Уютный костер",
+	}
+	local c = CreateEnv({
+		playerLevel = 26,
+		spellById = ruSpells,
+		knownSpells = { ["Костер"] = 818 },
+		globals = { EXPERIENCE_COLON = "Опыт:" },
+		bagItems = {
+			[0] = {
+				[1] = { itemID = 12210, name = "Жареный ящер", minLevel = 25, itemLevel = 35, sellPrice = 50, classID = 0, subClassID = 5, count = 4 },
+				[2] = { itemID = 995555, name = "Особое жаркое", minLevel = 20, itemLevel = 30, sellPrice = 25, classID = 0, subClassID = 5, count = 2,
+					tooltip = { "Восстанавливает здоровье. Вы станете сытым: Сытость (+5% опыта)." } },
+				[3] = { itemID = 117, name = "Вяленое мясо", minLevel = 1, itemLevel = 5, sellPrice = 1, classID = 0, subClassID = 5, itemSpellID = 433, count = 8,
+					tooltip = { "Восстанавливает 61 ед. здоровья." } },
+				[4] = { itemID = 159, name = "Освежающая ключевая вода", minLevel = 1, itemLevel = 5, sellPrice = 1, classID = 0, subClassID = 5, itemSpellID = 430, count = 10,
+					tooltip = { "Восстанавливает ману." } },
+				[5] = { itemID = 211527, name = "Уютный спальный мешок", minLevel = 14, itemLevel = 20, classID = 0, subClassID = 8, count = 1 },
+				[6] = { itemID = 216645, name = "Частица тьмы", minLevel = 1, itemLevel = 20, classID = 5, subClassID = 0, count = 3 },
+				[7] = { itemID = 216619, name = "Студенческая еда", minLevel = 1, itemLevel = 20, classID = 0, subClassID = 8, count = 2 },
+				[8] = { itemID = 3825, name = "Эликсир стойкости", minLevel = 10, itemLevel = 20, classID = 0, subClassID = 2, itemSpellID = 3593, count = 2 },
+				[9] = { itemID = 2871, name = "Тяжелое точило", minLevel = 15, itemLevel = 25, classID = 0, subClassID = 8, count = 3 },
+			},
+		},
+	})
+	c.ns.db.trackElixirs = true
+	c.ns.db.trackWeaponStones = true
+	local scan = c.ns:GetModule("Scanner")
+	local adv = c.ns:GetModule("Advisor")
+	local ui = c.ns:GetModule("UI")
+
+	-- 1. Bag item classification on Russian client
+	AssertEq(scan.items.bestFood.id, 12210, "Curated Russian food itemID 12210 classified as xp_food")
+	AssertEq(scan.items.foodCountsByID[12210], 4, "Russian food count tracked by itemID")
+	AssertEq(scan.items.foodCountsByID[995555], 2, "Tooltip-detected Russian XP food classified as xp_food")
+	AssertEq(scan.items.plainFoodCount, 8, "Russian plain meat (spell 433) counted as plainFoodCount, water (430) excluded")
+	AssertEq(scan.items.sleepingBag.id, 211527, "Cozy Sleeping Bag matched by itemID 211527")
+	Assert(scan.items.sleepingBag.id ~= 216645, "Mote of Darkness (216645, classID=5) must not collide with sleepingBag")
+	AssertEq(scan.items.studentFodder.id, 216619, "Student Fodder matched by itemID 216619")
+	AssertEq(scan.items.elixir.id, 3825, "Russian Elixir matched by classID=0, subClassID=2")
+	AssertEq(scan.items.weaponStone.id, 2871, "Russian Sharpening Stone matched by itemID 2871")
+
+	-- 2. Advisor prompts Russian food first
+	local foodAct = adv:Evaluate()
+	AssertEq(foodAct.key, "food", "Advisor prompts Well Fed food in ruRU")
+	AssertEq(foodAct.title, "Жареный ящер", "Advisor displays Russian food name")
+
+	-- 3. Russian auras recognized by spell ID and localized names -> XP bonus +8%, Elixir active, Campfire spell binds "Костер"
+	c.SetAuras({
+		{ name = "Сытость", spellId = 1248421, expirationTime = 1000 + 900 },
+		{ name = "Отдохнувший", spellId = 429959, applications = 3, expirationTime = 1000 + 7200 },
+		{ name = "Здоровье II", spellId = 3593, expirationTime = 1000 + 1800 },
+	})
+	ui:Refresh()
+	AssertEq(scan.auras.wellFed, true, "Russian Well Fed (1248421) recognized")
+	AssertEq(scan.auras.wellRested, true, "Russian Well-Rested (429959) recognized")
+	AssertEq(scan.auras.wellRestedStacks, 3, "Russian Well-Rested has 3 stacks")
+	AssertEq(scan.auras.elixirActive, true, "Russian Elixir buff (3593) recognized from bag elixir spell ID")
+	AssertEq(scan:GetActiveXPBonusPercent(), 8, "Russian Well Fed + Well-Rested = +8% XP")
+
+	local fodderAct = adv:Evaluate()
+	AssertEq(fodderAct.key, "student_fodder", "Advisor prompts Student Fodder when rested < 145%")
+	AssertEq(fodderAct.title, "Студенческая еда", "Advisor displays localized Student Fodder name")
+	adv:Snooze("student_fodder")
+	ui:Refresh()
+
+	local campAct = adv:Evaluate()
+	AssertEq(campAct.key, "campfire_place", "Advisor prompts placing Campfire outdoors in ruRU")
+	AssertEq(campAct.spellName, "Костер", "Campfire spell resolves to localized 'Костер'")
+	AssertEq(ui.clickBtn:GetAttribute("spell1"), "Костер", "Secure clickBtn binds localized 'Костер' spell")
+
+	-- 4. Russian tooltip-only XP aura parses 3% XP via EXPERIENCE_COLON = "Опыт:"
+	c.SetAuras({
+		{ name = "Неизвестный бафф", spellId = 999999, applications = 0, expirationTime = 1000 + 1800,
+			tooltip = { "Увеличивает получаемый опыт на 3%." } },
+	})
+	AssertEq(scan.auras.wellRested, true, "Russian tooltip XP% fallback parses 'опыт ... 3%'")
+	AssertEq(scan.auras.wellRestedStacks, 3, "Russian tooltip sets wellRestedStacks = 3")
+end)
+
+Test("18. Non-English (ruRU) FoodGuide resolves localized names, links, bag counts, Copy Box, and AH/Cooking search", function()
+	local ruLink = "|cffffffff|Hitem:12210::::::::26:::::::|h[Жареный ящер]|h|r"
+	local c = CreateEnv({
+		playerLevel = 26,
+		playerClass = "PALADIN",
+		playerClassName = "Паладин",
+		knownSpells = { ["Жареный ящер"] = 15856 },
+		itemCatalog = {
+			[12210] = { itemID = 12210, name = "Жареный ящер", link = ruLink, minLevel = 25, itemLevel = 35, sellPrice = 50, classID = 0, subClassID = 5 },
+		},
+		bagItems = {
+			[0] = {
+				[1] = { itemID = 12210, name = "Жареный ящер", link = ruLink, minLevel = 25, itemLevel = 35, sellPrice = 50, classID = 0, subClassID = 5, count = 5 },
+			},
+		},
+	})
+	local fg = c.ns:GetModule("FoodGuide")
+	local ui = c.ns:GetModule("UI")
+
+	local rec = fg:GetRecommendations()
+	AssertEq(rec.picks[1].name, "Жареный ящер", "FoodGuide displays localized Russian item name")
+	AssertEq(rec.picks[1].link, ruLink, "FoodGuide resolves localized Russian item link")
+	AssertEq(rec.picks[1].inBags, 5, "FoodGuide matches localized item count by itemID")
+
+	ui:ToggleFoodDrawer(true)
+	ui.drawerRows[1]:Click()
+	AssertEq(ui.drawerCopyBox:GetText(), "Жареный ящер", "Copy Box filled with localized Russian name")
+
+	local ahSearched = false
+	local ahBox = { SetText = function(self, t) self._text = t end, ClearFocus = function() end }
+	c.env.AuctionHouseFrame = {
+		IsShown = function() return true end,
+		SearchBar = { SearchBox = ahBox, StartSearch = function() ahSearched = true end },
+	}
+	ui.drawerRows[1]:Click()
+	AssertEq(ahBox._text, "Жареный ящер", "AH SearchBox searches localized Russian food name")
+	AssertEq(ahSearched, true, "AH search triggered for localized name")
+	c.env.AuctionHouseFrame = nil
+
+	local openedRecipeID = nil
+	local cookBox = { SetText = function(self, t) self._text = t end, ClearFocus = function() end }
+	c.env.ProfessionsFrame = {
+		IsShown = function() return true end,
+		CraftingPage = { RecipeList = { SearchBox = cookBox } },
+	}
+	c.env.C_TradeSkillUI = { OpenRecipe = function(id) openedRecipeID = id end }
+	ui.drawerRows[1]:Click()
+	AssertEq(cookBox._text, "Жареный ящер", "Cooking SearchBox filters localized Russian food name")
+	AssertEq(openedRecipeID, 15856, "Cooking opens localized recipe by name")
+	c.env.ProfessionsFrame = nil
+
+	local insertedLink = nil
+	c.env.IsShiftKeyDown = function() return true end
+	c.env.ChatEdit_GetActiveWindow = function() return { Insert = function(_, t) insertedLink = t end } end
+	c.env.ChatEdit_InsertLink = function(lnk) insertedLink = lnk end
+	ui.drawerRows[1]:Click()
+	AssertEq(insertedLink, ruLink, "Shift-Click inserts localized Russian itemLink into chat")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

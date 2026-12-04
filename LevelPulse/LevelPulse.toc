@@ -2,7 +2,7 @@
 ## Title: LevelPulse
 ## Notes: Smart 1-click XP buff, Campfire, Well Fed & Cozy Sleeping Bag advisor with XP/hr telemetry for WoW: Forever.
 ## Author: mdumi
-## Version: 1.6.0
+## Version: 1.6.1
 ## X-Curse-Project-ID: 1838571
 ## SavedVariables: LevelPulseDB
 ## SavedVariablesPerCharacter: LevelPulseCharDB

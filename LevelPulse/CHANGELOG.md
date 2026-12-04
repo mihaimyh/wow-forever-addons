@@ -2,6 +2,14 @@
 
 All notable changes to **LevelPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [1.6.1] - 2026-12-04
+
+### Fixed
+- **Full multi-locale client support (`ruRU`, `deDE`, `frFR`, CJK, etc.)**: Gameplay features now work across all WoW: Forever client languages while keeping addon UI labels, settings, and FoodGuide notes in English.
+  - **Spell & aura detection**: Resolved Well Fed, Well-Rested, Eating, Campfire Nearby, Cozy Fire, and Basic Campfire (`818`) by spell ID and client-localized spell names, plus UTF-8 Cyrillic/Latin case folding and localized XP tooltip parsing (`EXPERIENCE_COLON` / `XP`).
+  - **Bag item classification**: Switched bag scanning to use verified Forever item IDs and `C_Item.GetItemInfo` `classID`/`subClassID` + `C_Item.GetItemSpell` IDs for XP foods, plain foods, Cozy Sleeping Bag (`211527`, avoiding `216645` Mote of Darkness collision), Student Fodder (`216619`), Elixirs/Flasks (`0.2`/`0.3`), and Sharpening/Weightstones.
+  - **FoodGuide localization**: Trusted verified `itemID`s directly instead of matching English item names, counted bags by `itemID`, and displayed/copied/searched localized item names and links in the Food Drawer, Auction House search, Cooking filter, and Chat links.
+
 ## [1.6.0] - 2026-11-29
 
 ### Added
