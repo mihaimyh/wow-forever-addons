@@ -91,7 +91,7 @@ function Config:OnInitialize()
 			end)
 
 		self:AddCheckbox(category, "RetPulse_NameplateBars", "nameplateBars",
-			"Nameplate swing bar & echoes", "Show a mini swing bar and 3 Echo pips on the compact nameplate widget.", function()
+			"Nameplate bars & echoes", "Show mini swing bar, seal expiration bar, and 3 Echo pips on the compact nameplate widget.", function()
 				local ui = ns:GetModule("UI")
 				if ui then ui:Refresh() end
 			end)
@@ -220,6 +220,9 @@ function Config:OnInitialize()
 				local engine = ns:GetModule("WeaponEngine")
 				if engine then engine:RefreshTalents() end
 			end)
+
+		self:AddCheckbox(rotCat, "RetPulse_WeaponTooltipHint", "weaponTooltipHint",
+			"Weapon tooltip seal hint", "Show a 1-line speed bracket and seal recommendation on melee weapon tooltips.")
 
 		AddSection(rotLayout, "AoE & Mana Saving")
 

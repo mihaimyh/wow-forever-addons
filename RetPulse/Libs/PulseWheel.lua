@@ -214,6 +214,86 @@ function PulseWheel.IsUnitMatchingCreatureTypes(unit, allowedTypeIDs, allowPlaye
 	return nil
 end
 
+-- Parses a WoW binding string (e.g. "BUTTON3", "ALT-BUTTON1") into unit-frame
+-- click-forwarding attributes, or nil for keyboard/scroll/unmodified LMB/RMB.
+function PulseWheel.ParseMouseBinding(key)
+	if type(key) ~= "string" or key == "" then return nil end
+	local upper = key:upper()
+	local tokens = {}
+	for tok in upper:gmatch("[^-]+") do
+		tokens[#tokens + 1] = tok
+	end
+	if #tokens == 0 then return nil end
+
+	local hasAlt, hasCtrl, hasShift = false, false, false
+	for i = 1, #tokens - 1 do
+		local mod = tokens[i]
+		if mod == "ALT" then
+			hasAlt = true
+		elseif mod == "CTRL" then
+			hasCtrl = true
+		elseif mod == "SHIFT" then
+			hasShift = true
+		else
+			return nil
+		end
+	end
+
+	local btnTok = tokens[#tokens]
+	local btnNum
+	if btnTok == "LEFTBUTTON" then
+		btnNum = 1
+	elseif btnTok == "RIGHTBUTTON" then
+		btnNum = 2
+	elseif btnTok == "MIDDLEBUTTON" then
+		btnNum = 3
+	else
+		local n = btnTok:match("^BUTTON(%d+)$")
+		if n then
+			btnNum = tonumber(n)
+		end
+	end
+
+	if not btnNum or btnNum < 1 or btnNum > 31 then
+		return nil
+	end
+
+	local prefix = (hasAlt and "alt-" or "")
+		.. (hasCtrl and "ctrl-" or "")
+		.. (hasShift and "shift-" or "")
+
+	-- Never hijack unmodified LeftButton (target) or RightButton (unit menu) on unit frames.
+	if (btnNum == 1 or btnNum == 2) and prefix == "" then
+		return nil
+	end
+
+	local suffix = tostring(btnNum)
+	return {
+		prefix = prefix,
+		suffix = suffix,
+		typeAttr = prefix .. "type" .. suffix,
+		clickAttr = prefix .. "clickbutton" .. suffix,
+	}
+end
+
+local function IsEligibleUnitFrame(frame)
+	if type(frame) ~= "table" then return false end
+	if frame.IsForbidden and frame:IsForbidden() then return false end
+	if frame.disableMouse then return false end
+	if type(frame.SetAttribute) ~= "function" or type(frame.GetAttribute) ~= "function" then
+		return false
+	end
+	local okN, fname = pcall(function() return frame.GetName and frame:GetName() end)
+	if okN and type(fname) == "string" and fname:find("^NamePlate") then
+		return false
+	end
+	local okU, u = pcall(function() return frame.unit or frame:GetAttribute("unit") end)
+	if okU and type(u) == "string" and u:find("^nameplate") then
+		return false
+	end
+	return true
+end
+
 function PulseWheel.Attach(mod, cfg)
 	assert(type(mod) == "table", "PulseWheel.Attach expects a module table")
 	assert(type(cfg) == "table", "PulseWheel.Attach expects a config table")
@@ -331,6 +411,184 @@ function PulseWheel.Attach(mod, cfg)
 		autoClose = KEY_AUTOCLOSE,
 		scale = KEY_SCALE,
 	}
+
+	-- Weak-keyed maps avoid mutating Blizzard frames directly (prevents taint).
+	local trackedUnitFrames = setmetatable({}, { __mode = "k" })
+	local appliedFrameAttrs = setmetatable({}, { __mode = "k" })
+
+	function mod:GetDesiredMouseBindings()
+		local desired = {}
+		if not self.built or not self.trigger then return desired end
+		local db = ns.db or {}
+		if db.enabled == false or db[KEY_ENABLED] == false then
+			return desired
+		end
+		if type(GetBindingKey) ~= "function" then return desired end
+		local res = { pcall(GetBindingKey, "CLICK " .. triggerName .. ":LeftButton") }
+		if not res[1] then return desired end
+		for i = 2, #res do
+			local k = res[i]
+			if ns.IsReadable(k) and type(k) == "string" and k ~= "" then
+				local info = PulseWheel.ParseMouseBinding(k)
+				if info then
+					desired[info.typeAttr] = info.clickAttr
+				end
+			end
+		end
+		return desired
+	end
+
+	function mod:RegisterUnitFrame(frame)
+		if not IsEligibleUnitFrame(frame) then return false end
+		trackedUnitFrames[frame] = true
+		if self.built then
+			if InCombatLockdown and InCombatLockdown() then
+				self.pendingFrameSync = true
+			else
+				self:SyncSingleUnitFrame(frame)
+			end
+		end
+		return true
+	end
+
+	function mod:CollectUnitFrames()
+		local function Track(f)
+			if IsEligibleUnitFrame(f) then
+				trackedUnitFrames[f] = true
+			end
+		end
+
+		local unitGlobals = {
+			"PlayerFrame",
+			"PetFrame",
+			"TargetFrame",
+			"TargetFrameToT",
+			"FocusFrame",
+			"FocusFrameToT",
+		}
+		for i = 1, 5 do
+			unitGlobals[#unitGlobals + 1] = "Boss" .. i .. "TargetFrame"
+		end
+		for _, gName in ipairs(unitGlobals) do
+			Track(_G[gName])
+		end
+
+		local pf = _G.PartyFrame
+		if type(pf) == "table" then
+			for i = 1, 4 do
+				local mf = pf["MemberFrame" .. i]
+				Track(mf)
+				if type(mf) == "table" then
+					Track(mf.PetFrame)
+				end
+			end
+			if pf.PartyMemberFramePool and type(pf.PartyMemberFramePool.EnumerateActive) == "function" then
+				local okPool, iter, inv, init = pcall(pf.PartyMemberFramePool.EnumerateActive, pf.PartyMemberFramePool)
+				if okPool and type(iter) == "function" then
+					for mf in iter, inv, init do
+						Track(mf)
+						if type(mf) == "table" then
+							Track(mf.PetFrame)
+						end
+					end
+				end
+			end
+		end
+
+		for i = 1, 4 do
+			Track(_G["PartyMemberFrame" .. i])
+			Track(_G["PartyMemberFrame" .. i .. "PetFrame"])
+		end
+
+		for i = 1, 5 do
+			Track(_G["CompactPartyFrameMember" .. i])
+			Track(_G["CompactPartyFramePet" .. i])
+		end
+
+		for i = 1, 40 do
+			Track(_G["CompactRaidFrame" .. i])
+		end
+
+		for g = 1, 8 do
+			for m = 1, 5 do
+				Track(_G["CompactRaidGroup" .. g .. "Member" .. m])
+			end
+		end
+
+		if type(_G.ClickCastFrames) == "table" then
+			for frame, active in pairs(_G.ClickCastFrames) do
+				if active then
+					Track(frame)
+				end
+			end
+		end
+	end
+
+	function mod:SyncSingleUnitFrame(frame, desired)
+		if not self.built or not self.trigger then return end
+		if InCombatLockdown and InCombatLockdown() then
+			self.pendingFrameSync = true
+			return
+		end
+		if not IsEligibleUnitFrame(frame) then return end
+
+		desired = desired or self:GetDesiredMouseBindings()
+		local applied = appliedFrameAttrs[frame]
+
+		-- Clear stale attributes owned by this wheel
+		if applied then
+			local toClear = {}
+			for typeAttr, clickAttr in pairs(applied) do
+				if not desired[typeAttr] then
+					toClear[#toClear + 1] = { typeAttr, clickAttr }
+				end
+			end
+			for _, pair in ipairs(toClear) do
+				local typeAttr, clickAttr = pair[1], pair[2]
+				local okG, curBtn = pcall(frame.GetAttribute, frame, clickAttr)
+				if okG and curBtn == self.trigger then
+					pcall(frame.SetAttribute, frame, typeAttr, nil)
+					pcall(frame.SetAttribute, frame, clickAttr, nil)
+				end
+				applied[typeAttr] = nil
+			end
+		end
+
+		-- Apply desired attributes without clobbering existing third-party bindings
+		for typeAttr, clickAttr in pairs(desired) do
+			local okT, curType = pcall(frame.GetAttribute, frame, typeAttr)
+			local okB, curBtn = pcall(frame.GetAttribute, frame, clickAttr)
+			if (applied and applied[typeAttr])
+				or (okT and (curType == nil or curType == ""))
+				or (okB and curBtn == self.trigger) then
+				pcall(frame.SetAttribute, frame, typeAttr, "click")
+				pcall(frame.SetAttribute, frame, clickAttr, self.trigger)
+				if not applied then
+					applied = {}
+					appliedFrameAttrs[frame] = applied
+				end
+				applied[typeAttr] = clickAttr
+			end
+		end
+
+		if applied and next(applied) == nil then
+			appliedFrameAttrs[frame] = nil
+		end
+	end
+
+	function mod:SyncUnitFrameBindings()
+		if not self.built or not self.trigger then return end
+		if InCombatLockdown and InCombatLockdown() then
+			self.pendingFrameSync = true
+			return
+		end
+		self.pendingFrameSync = false
+		self:CollectUnitFrames()
+		local desired = self:GetDesiredMouseBindings()
+		for frame in pairs(trackedUnitFrames) do
+			self:SyncSingleUnitFrame(frame, desired)
+		end
+	end
 
 	function mod:GetUnitMode()
 		if ns.db and ns.db[KEY_MODE] == "target" then
@@ -1040,12 +1298,14 @@ function PulseWheel.Attach(mod, cfg)
 
 		if self.trigger then
 			local trigMacro = self:BuildTriggerMacro()
+			self.trigger:SetAttribute("type", "macro")
+			self.trigger:SetAttribute("macrotext", trigMacro)
 			self.trigger:SetAttribute("type1", "macro")
 			self.trigger:SetAttribute("*type1", "macro")
 			self.trigger:SetAttribute("macrotext1", trigMacro)
 			self.trigger:SetAttribute("*macrotext1", trigMacro)
-			self.trigger:SetAttribute("type-clear", clearMacro and "macro" or nil)
-			self.trigger:SetAttribute("*type-clear", clearMacro and "macro" or nil)
+			self.trigger:SetAttribute("type-clear", clearMacro and "macro" or "")
+			self.trigger:SetAttribute("*type-clear", clearMacro and "macro" or "")
 			self.trigger:SetAttribute("macrotext-clear", clearMacro)
 			self.trigger:SetAttribute("*macrotext-clear", clearMacro)
 		end
@@ -1057,6 +1317,8 @@ function PulseWheel.Attach(mod, cfg)
 			self.controller:SetAttribute("hasHostileSlots", hostileCount > 0)
 			self.controller:SetAttribute("hasFriendlySlots", friendlyCount > 0)
 		end
+
+		self:SyncUnitFrameBindings()
 	end
 
 	function mod:RefreshConfig()
@@ -1171,6 +1433,7 @@ function PulseWheel.Attach(mod, cfg)
 						local okS, setID = pcall(GetCurrentBindingSet)
 						if okS and setID then pcall(SaveBindings, setID) end
 					end
+					self:SyncUnitFrameBindings()
 					ns:Print("CCWheel bound to:", key)
 				else
 					ns:Print("failed to bind key:", key)
@@ -1197,6 +1460,7 @@ function PulseWheel.Attach(mod, cfg)
 					local okS, setID = pcall(GetCurrentBindingSet)
 					if okS and setID then pcall(SaveBindings, setID) end
 				end
+				self:SyncUnitFrameBindings()
 				ns:Print(cleared > 0 and "CCWheel keybinds cleared." or "CCWheel was not bound.")
 			end
 			return
@@ -1280,19 +1544,43 @@ function PulseWheel.Attach(mod, cfg)
 
 		self:BuildWheels()
 
+		if not self.unitFrameHooked and type(hooksecurefunc) == "function" and type(_G.CompactUnitFrame_SetUpFrame) == "function" then
+			self.unitFrameHooked = true
+			hooksecurefunc("CompactUnitFrame_SetUpFrame", function(frame)
+				if not IsEligibleUnitFrame(frame) then return end
+				trackedUnitFrames[frame] = true
+				if self.built then
+					if InCombatLockdown and InCombatLockdown() then
+						self.pendingFrameSync = true
+					else
+						self:SyncSingleUnitFrame(frame)
+					end
+				end
+			end)
+		end
+
 		ns:On("PLAYER_REGEN_ENABLED", function()
 			if self.pendingInit then
 				self:BuildWheels()
 			elseif self.pendingRebuild then
 				self:RebuildLayout()
+			elseif self.pendingFrameSync then
+				self:SyncUnitFrameBindings()
 			end
+		end)
+
+		ns:On("UPDATE_BINDINGS", function()
+			self:SyncUnitFrameBindings()
+		end)
+		ns:On("GROUP_ROSTER_UPDATE", function()
+			self:SyncUnitFrameBindings()
 		end)
 
 		local function OnSpellBookChanged()
 			self:RefreshConfig()
 		end
 		ns:On("SPELLS_CHANGED", OnSpellBookChanged)
-		ns:On("LEARNED_SPELL_IN_TAB", OnSpellBookChanged)
+		ns:On("LEARNED_SPELL_IN_SKILL_LINE", OnSpellBookChanged)
 		ns:On("TRAIT_CONFIG_UPDATED", OnSpellBookChanged)
 		ns:On("PLAYER_ENTERING_WORLD", OnSpellBookChanged)
 

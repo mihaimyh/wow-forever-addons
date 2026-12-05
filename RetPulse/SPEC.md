@@ -85,7 +85,9 @@ constraints discovered by probing the game.
     and Settings subcategory), First-Run Setup Wizard (shared engine in
     `Libs\PulseWizard.lua` / `ns.PulseWizard` with `SetupWizard.lua` 4-step
     Paladin onboarding, interactive keybind capture, per-character first-run
-    tracking, combat/cinematic pause, `/rp setup`, and Settings button).
+    tracking, combat/cinematic pause, `/rp setup`, and Settings button),
+    1-line melee weapon tooltip speed bracket & seal hint (`weaponTooltipHint`),
+    and compact nameplate seal expiration bar (`npSealBar` + `SEAL` tag under `nameplateBars`).
 
 ## Out of scope
 

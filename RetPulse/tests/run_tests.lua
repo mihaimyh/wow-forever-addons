@@ -186,7 +186,7 @@ local function CreateEnv(opts)
 		function f:GetFrameLevel() return self._level end
 		function f:SetFrameLevel(l) self._level = l end
 		function f:SetStatusBarTexture() end
-		function f:SetStatusBarColor() end
+		function f:SetStatusBarColor(r, g, b, a) self._sbColor = { r, g, b, a } end
 		function f:SetMinMaxValues(lo, hi) self._min, self._max = lo, hi end
 		function f:SetValue(v) self._val = v end
 		function f:SetDrawEdge() end
@@ -361,8 +361,61 @@ local function CreateEnv(opts)
 		tf.TargetFrameContainer = tfc
 		env.TargetFrame = tf
 	end
+	if opts.withClickFrames then
+		local function MakeUnitBtn(name, unit)
+			local u = MakeFrame("Button")
+			u._name = name
+			u.unit = unit
+			u:SetAttribute("unit", unit)
+			u:SetAttribute("*type1", "target")
+			function u:GetName() return self._name end
+			return u
+		end
+		env.PlayerFrame = env.PlayerFrame or MakeUnitBtn("PlayerFrame", "player")
+		env.TargetFrame = env.TargetFrame or MakeUnitBtn("TargetFrame", "target")
+		env.PartyFrame = {
+			MemberFrame1 = MakeUnitBtn("PartyMember1", "party1"),
+			MemberFrame2 = MakeUnitBtn("PartyMember2", "party2"),
+			MemberFrame3 = MakeUnitBtn("PartyMember3", "party3"),
+			MemberFrame4 = MakeUnitBtn("PartyMember4", "party4"),
+		}
+		env.CompactPartyFrameMember1 = MakeUnitBtn("CompactPartyFrameMember1", "player")
+		env.CompactPartyFrameMember2 = MakeUnitBtn("CompactPartyFrameMember2", "party1")
+		env.CompactRaidFrame1 = MakeUnitBtn("CompactRaidFrame1", "raid1")
+		env.NamePlate1 = MakeUnitBtn("NamePlate1", "nameplate1")
+
+		local forbidden = MakeUnitBtn("ForbiddenUnitFrame", "party1")
+		function forbidden:IsForbidden() return true end
+		env.ForbiddenUnitFrame = forbidden
+
+		local custom = MakeUnitBtn("CustomClickFrame", "party2")
+		env.CustomClickFrame = custom
+		env.ClickCastFrames = { [custom] = true }
+
+		function env.CompactUnitFrame_SetUpFrame(_frame) end
+		function env.hooksecurefunc(tblOrName, nameOrFn, maybeFn)
+			if type(tblOrName) == "string" and type(nameOrFn) == "function" then
+				local orig = env[tblOrName]
+				local cb = nameOrFn
+				if type(orig) == "function" then
+					env[tblOrName] = function(...)
+						orig(...)
+						cb(...)
+					end
+				end
+			elseif type(tblOrName) == "table" and type(nameOrFn) == "string" and type(maybeFn) == "function" then
+				local orig = tblOrName[nameOrFn]
+				if type(orig) == "function" then
+					tblOrName[nameOrFn] = function(...)
+						orig(...)
+						maybeFn(...)
+					end
+				end
+			end
+		end
+	end
 	if opts.withTooltip then
-		env.Enum.TooltipDataType = { Unit = 2 }
+		env.Enum.TooltipDataType = { Item = 0, Unit = 2 }
 		local postCalls = {}
 		env.TooltipDataProcessor = {
 			AddTooltipPostCall = function(kind, fn)
@@ -383,6 +436,25 @@ local function CreateEnv(opts)
 		env._tooltipUnit = nil
 		env.GameTooltip.GetUnit = function()
 			return env._tooltipUnitName, env._tooltipUnit
+		end
+		env.GameTooltip._doubleLines = {}
+		env.GameTooltip.AddDoubleLine = function(self, left, right, lr, lg, lb, rr, rg, rb)
+			self._doubleLines[#self._doubleLines + 1] = {
+				left = left, right = right,
+				lr = lr, lg = lg, lb = lb,
+				rr = rr, rg = rg, rb = rb,
+			}
+		end
+		env.GameTooltip.ClearDoubleLines = function(self)
+			self._doubleLines = {}
+		end
+		env.C_Item = env.C_Item or {}
+		local itemsById = opts.itemsById or {}
+		env.C_Item.GetItemInfoInstant = function(itemInfo)
+			local id = tonumber(itemInfo)
+			local item = id and itemsById[id]
+			if not item then return nil end
+			return id, item.itemType, item.itemSubType, item.equipLoc or "", nil, item.classID, item.subClassID
 		end
 	end
 	if opts.masqueProvider then
@@ -683,6 +755,7 @@ local function CreateEnv(opts)
 		SetPlayerAuras = function(list) playerAuras = list end,
 		GetRangeCheckEnabled = function(st) return rangeCheckEnabled[st] end,
 		MakeFrame = MakeFrame,
+		MakeSecret = MakeSecret,
 	}
 
 	ctrl.Fire("ADDON_LOADED", "RetPulse")
@@ -6605,6 +6678,266 @@ Test("118. SetupWizard: interactive keybind capture (mouse, modifier combo, ESC 
 	-- Clear button removes binding
 	clearBtn:GetScript("OnClick")(clearBtn)
 	AssertEq(c.ns:GetModule("CCWheel"):GetBoundKeyLabel(), nil, "Clear button removes binding")
+end)
+
+Test("119. CCWheel: forwards bound mouse keybind onto Party, CompactParty, CompactRaid, ClickCastFrames, and dynamic frames", function()
+	local c = CreateEnv({
+		withClickFrames = true,
+		bindings = { ["CLICK RetPulseCCWheelTrigger:LeftButton"] = "BUTTON3" },
+	})
+	local cw = c.ns:GetModule("CCWheel")
+	Assert(cw ~= nil and cw.built, "CCWheel built on login")
+
+	-- Trigger supports any forwarded mouse button via wildcard type/macrotext
+	AssertEq(cw.trigger:GetAttribute("type"), "macro", "Trigger sets wildcard type=macro")
+	AssertEq(cw.trigger:GetAttribute("macrotext"), cw:BuildTriggerMacro(), "Trigger sets wildcard macrotext")
+
+	local checkFrames = {
+		c.env.PlayerFrame,
+		c.env.TargetFrame,
+		c.env.PartyFrame.MemberFrame1,
+		c.env.PartyFrame.MemberFrame4,
+		c.env.CompactPartyFrameMember1,
+		c.env.CompactPartyFrameMember2,
+		c.env.CompactRaidFrame1,
+		c.env.CustomClickFrame,
+	}
+	for _, f in ipairs(checkFrames) do
+		AssertEq(f:GetAttribute("type3"), "click", "Applies type3='click' on " .. f:GetName())
+		AssertEq(f:GetAttribute("clickbutton3"), cw.trigger, "Applies clickbutton3=trigger on " .. f:GetName())
+		AssertEq(f:GetAttribute("*type1"), "target", "Preserves normal left-click targeting on " .. f:GetName())
+	end
+
+	AssertEq(c.env.NamePlate1:GetAttribute("type3"), nil, "Does not touch NamePlate frames")
+	AssertEq(c.env.ForbiddenUnitFrame:GetAttribute("type3"), nil, "Does not touch forbidden frames")
+
+	-- Pre-existing third-party click binding on a frame is never clobbered
+	local busy = c.MakeFrame("Button")
+	busy.unit = "party3"
+	function busy:GetName() return "BusyRaidFrame" end
+	busy:SetAttribute("type3", "spell")
+	busy:SetAttribute("spell3", "Flash of Light")
+	cw:RegisterUnitFrame(busy)
+	AssertEq(busy:GetAttribute("type3"), "spell", "Does not overwrite existing third-party type3 attribute")
+	AssertEq(busy:GetAttribute("clickbutton3"), nil, "Does not set clickbutton3 over existing type3")
+
+	-- Rebinding to ALT-BUTTON1 clears type3 and applies alt-type1 while keeping unmodified *type1
+	c.ns:HandleSlash("wheel bind ALT-BUTTON1")
+	AssertEq(c.env.PartyFrame.MemberFrame1:GetAttribute("type3"), nil, "Old type3 cleared on rebind")
+	AssertEq(c.env.PartyFrame.MemberFrame1:GetAttribute("clickbutton3"), nil, "Old clickbutton3 cleared on rebind")
+	AssertEq(c.env.PartyFrame.MemberFrame1:GetAttribute("alt-type1"), "click", "alt-type1 applied after rebind")
+	AssertEq(c.env.PartyFrame.MemberFrame1:GetAttribute("alt-clickbutton1"), cw.trigger, "alt-clickbutton1 points to trigger")
+	AssertEq(c.env.PartyFrame.MemberFrame1:GetAttribute("*type1"), "target", "Unmodified left-click target still intact")
+
+	-- Combat deferral: disabling in combat defers clearing until PLAYER_REGEN_ENABLED
+	c.SetCombat(true)
+	c.ns.db.ccWheelEnabled = false
+	cw:RefreshConfig()
+	AssertEq(c.env.PartyFrame.MemberFrame1:GetAttribute("alt-type1"), "click", "Does not mutate unit frames during combat")
+	c.SetCombat(false)
+	AssertEq(c.env.PartyFrame.MemberFrame1:GetAttribute("alt-type1"), nil, "Clears unit-frame binding after leaving combat")
+	AssertEq(c.env.PartyFrame.MemberFrame1:GetAttribute("alt-clickbutton1"), nil, "Clears clickbutton after leaving combat")
+
+	-- Re-enable and verify dynamic CompactUnitFrame_SetUpFrame hook + slash unbind
+	c.ns.db.ccWheelEnabled = true
+	cw:RefreshConfig()
+	AssertEq(c.env.PartyFrame.MemberFrame1:GetAttribute("alt-type1"), "click", "Re-enables unit-frame binding")
+
+	local lateFrame = c.MakeFrame("Button")
+	lateFrame.unit = "raid25"
+	function lateFrame:GetName() return "CompactRaidFrame25" end
+	c.env.CompactUnitFrame_SetUpFrame(lateFrame)
+	AssertEq(lateFrame:GetAttribute("alt-type1"), "click", "CompactUnitFrame_SetUpFrame hook binds late raid frame")
+	AssertEq(lateFrame:GetAttribute("alt-clickbutton1"), cw.trigger, "Late raid frame clickbutton points to trigger")
+
+	c.ns:HandleSlash("wheel unbind")
+	AssertEq(c.env.PartyFrame.MemberFrame1:GetAttribute("alt-type1"), nil, "Unbind clears party frame attribute")
+	AssertEq(lateFrame:GetAttribute("alt-type1"), nil, "Unbind clears late raid frame attribute")
+end)
+
+Test("120. WeaponEngine: 1-line weapon tooltip seal hint for Paladin melee weapons, brackets, UW twists, non-melee filtering, toggle, and secret safety", function()
+	local items = {
+		[1001] = { classID = 2, subClassID = 8, equipLoc = "INVTYPE_2HWEAPON" },      -- Wolfsbane (2H Sword)
+		[9449] = { classID = 2, subClassID = 5, equipLoc = "INVTYPE_2HWEAPON" },      -- Manual Crowd Pummeler (2H Mace)
+		[1002] = { classID = 2, subClassID = 1, equipLoc = "INVTYPE_2HWEAPON" },      -- Medium 2H Axe
+		[1003] = { classID = 2, subClassID = 15, equipLoc = "INVTYPE_WEAPON" },       -- Dagger
+		[1004] = { classID = 2, subClassID = 10, equipLoc = "INVTYPE_2HWEAPON" },     -- Staff
+		[1005] = { classID = 2, subClassID = 2, equipLoc = "INVTYPE_RANGED" },        -- Bow
+		[1006] = { classID = 2, subClassID = 7, equipLoc = "INVTYPE_WEAPONOFFHAND" }, -- Off-hand 1H Sword
+		[1007] = { classID = 4, subClassID = 4, equipLoc = "INVTYPE_CHEST" },         -- Plate Armor
+	}
+
+	local function MakeEnvWithItems(extraOpts)
+		local o = {
+			withTooltip = true,
+			itemsById = items,
+			knownSpells = {
+				["Judgement"] = 20271,
+				["Holy Strike"] = 678,
+				["Seal of Righteousness"] = 20288,
+				["Seal of Command"] = 20375,
+				["Seal of Fury"] = 1311656,
+			},
+		}
+		if extraOpts then
+			for k, v in pairs(extraOpts) do o[k] = v end
+		end
+		return CreateEnv(o)
+	end
+
+	local c = MakeEnvWithItems()
+	local engine = c.ns:GetModule("WeaponEngine")
+	local itemPost = c.env._tooltipPostCalls[c.env.Enum.TooltipDataType.Item]
+	Assert(itemPost and #itemPost >= 1, "TooltipDataProcessor.AddTooltipPostCall(Item) must be registered")
+
+	local function FireItemTooltip(itemId, speedText)
+		c.env.GameTooltip:ClearDoubleLines()
+		local data = {
+			id = itemId,
+			lines = {
+				{ leftText = "69 - 105 Damage", rightText = speedText },
+			},
+		}
+		for _, fn in ipairs(itemPost) do
+			fn(c.env.GameTooltip, data)
+		end
+		return c.env.GameTooltip._doubleLines
+	end
+
+	-- 1. Without Unsealed Wrath (leveling with Seal of Command)
+	local lines = FireItemTooltip(1001, "Speed 3.40")
+	AssertEq(#lines, 1, "Wolfsbane adds 1 line")
+	AssertEq(lines[1].left, "RetPulse", "Left label is RetPulse")
+	AssertEq(lines[1].right, "Slow (3.40) - Seal of Command", "Wolfsbane without UW suggests Seal of Command")
+
+	lines = FireItemTooltip(9449, "Speed 2.00")
+	AssertEq(#lines, 1, "MCP adds 1 line")
+	AssertEq(lines[1].right, "Fast (2.00) - Seal of Righteousness", "MCP without UW suggests Seal of Righteousness")
+
+	lines = FireItemTooltip(1002, "Speed 2.90")
+	AssertEq(#lines, 1, "Medium 2H Axe adds 1 line")
+	AssertEq(lines[1].right, "Medium (2.90) - Seal of Command", "Medium 2H without UW suggests Seal of Command")
+
+	-- 2. Icy Veins 2-bracket mode shifts 2.90 into Fast
+	c.ns.db.bracketMode = "icy"
+	lines = FireItemTooltip(1002, "Speed 2.90")
+	AssertEq(#lines, 1, "Medium 2H Axe in icy mode adds 1 line")
+	AssertEq(lines[1].right, "Fast (2.90) - Seal of Righteousness", "2.90 in icy mode becomes Fast -> Seal of Righteousness")
+	c.ns.db.bracketMode = "video"
+
+	-- 3. With Unsealed Wrath enabled
+	c.ns.db.forceUnsealedWrath = true
+	engine:RefreshTalents()
+
+	lines = FireItemTooltip(1001, "Speed 3.40")
+	AssertEq(lines[1].right, "Slow (3.40) - 3x Command -> 1x Righteousness", "Wolfsbane with UW shows 3x Command -> 1x Righteousness")
+
+	lines = FireItemTooltip(9449, "Speed 2.00")
+	AssertEq(lines[1].right, "Fast (2.00) - 3x Righteousness -> 1x Fury", "MCP with UW shows 3x Righteousness -> 1x Fury")
+
+	lines = FireItemTooltip(1002, "Speed 2.90")
+	AssertEq(lines[1].right, "Medium (2.90) - 2x Righteousness -> 1x Command", "Medium 2H with UW shows 2x Righteousness -> 1x Command")
+
+	-- 4. Non-Paladin weapons, off-hand, and armor add 0 lines
+	AssertEq(#FireItemTooltip(1003, "Speed 1.60"), 0, "Dagger ignored")
+	AssertEq(#FireItemTooltip(1004, "Speed 3.10"), 0, "Staff ignored")
+	AssertEq(#FireItemTooltip(1005, "Speed 2.80"), 0, "Bow ignored")
+	AssertEq(#FireItemTooltip(1006, "Speed 1.80"), 0, "Off-hand sword ignored")
+	AssertEq(#FireItemTooltip(1007, "Speed 3.00"), 0, "Armor ignored")
+
+	-- 5. Toggles off suppress hint
+	c.ns.db.weaponTooltipHint = false
+	AssertEq(#FireItemTooltip(1001, "Speed 3.40"), 0, "weaponTooltipHint=false suppresses hint")
+	c.ns.db.weaponTooltipHint = true
+
+	c.ns.db.enabled = false
+	AssertEq(#FireItemTooltip(1001, "Speed 3.40"), 0, "enabled=false suppresses hint")
+	c.ns.db.enabled = true
+
+	-- 6. Secret data.id and secret rightText never throw and add 0 lines
+	c.env.GameTooltip:ClearDoubleLines()
+	for _, fn in ipairs(itemPost) do
+		fn(c.env.GameTooltip, { id = c.MakeSecret(1001), lines = { { rightText = "Speed 3.40" } } })
+	end
+	AssertEq(#c.env.GameTooltip._doubleLines, 0, "Secret data.id safely ignored")
+
+	c.env.GameTooltip:ClearDoubleLines()
+	for _, fn in ipairs(itemPost) do
+		fn(c.env.GameTooltip, { id = 1001, lines = { { rightText = c.MakeSecret("Speed 3.40") } } })
+	end
+	AssertEq(#c.env.GameTooltip._doubleLines, 0, "Secret rightText safely ignored")
+
+	-- 7. Non-Paladin character never registers item tooltip hook
+	local warriorEnv = MakeEnvWithItems({ playerClass = "WARRIOR" })
+	local wItemPost = warriorEnv.env._tooltipPostCalls[warriorEnv.env.Enum.TooltipDataType.Item]
+	AssertEq(wItemPost, nil, "Non-Paladin does not register Item tooltip post-call")
+end)
+
+Test("121. UI: Nameplate seal expiration bar drains 30s -> 0s, shifts color at <=5s / <=3s, shows SEAL tag, re-anchors without swing bar, and respects nameplateBars", function()
+	local plate = { IsForbidden = function() return false end, IsVisible = function() return true end, SetPoint = function() end }
+	local c = CreateEnv({
+		inCombat = true,
+		knownSpells = { ["Judgement"] = 20271, ["Holy Strike"] = 678, ["Seal of Righteousness"] = 20288 },
+		usableSpells = { ["Judgement"] = true, ["Holy Strike"] = true, ["Seal of Righteousness"] = true },
+	})
+	c.env.C_NamePlate.GetNamePlateForUnit = function() return plate end
+	c.ns.db.nameplateMode = true
+	c.ns.db.nameplateBars = true
+
+	local ui = c.ns:GetModule("UI")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s1", 20288)
+	ui:Refresh()
+
+	Assert(ui.npSealBar ~= nil, "Nameplate seal bar must exist")
+	AssertEq(ui.npSealBar:IsShown(), true, "Nameplate seal bar shows when seal is active")
+	Assert(math.abs((ui.npSealBar._val or 0) - 1.0) < 0.02, "Initial seal bar fill is ~1.0")
+	AssertEq(ui.npSealBar._sbColor[1], 0.40, "Healthy seal bar uses holy sky-blue color")
+	AssertEq(ui.npSwingBar:IsShown(), false, "Swing bar hidden before first swing")
+	local _, anchorNoSwing = ui.npSealBar:GetPoint(1)
+	AssertEq(anchorNoSwing, ui.npMain, "Without swing bar, seal bar anchors directly under npMain")
+
+	-- Trigger swing so npSwingBar appears and npSealBar re-anchors under it
+	c.Fire("PLAYER_SWING", 3.0, 0)
+	c.Advance(1.5)
+	ui:Refresh()
+	AssertEq(ui.npSwingBar:IsShown(), true, "Swing bar shows after PLAYER_SWING")
+	local _, anchorWithSwing = ui.npSealBar:GetPoint(1)
+	AssertEq(anchorWithSwing, ui.npSwingBar, "With swing bar visible, seal bar anchors under npSwingBar")
+
+	-- Advance to 4.5s remaining (25.5s total elapsed since seal cast)
+	c.Advance(24.0)
+	ui:Refresh()
+	Assert(math.abs((ui.npSealBar._val or 0) - 0.15) < 0.02, "Seal bar drains to 0.15 at 4.5s remaining")
+	AssertEq(ui.npSealBar._sbColor[1], c.ns.UITheme.WARN[1], "At <=5s remaining, seal bar shifts to amber WARN color")
+	AssertEq(ui.npSealBar._sbColor[2], c.ns.UITheme.WARN[2], "At <=5s remaining, seal bar green channel matches WARN")
+	AssertEq(ui.npFaceTag:IsShown(), false, "SEAL tag does not show above 3s remaining")
+
+	-- Advance to 2.0s remaining (28.0s total elapsed)
+	c.Advance(2.5)
+	ui:Refresh()
+	AssertEq(ui.npSealBar._sbColor[1], 1.0, "At <=3s remaining, seal bar shifts to urgent red-orange")
+	AssertEq(ui.npSealBar._sbColor[2], 0.30, "At <=3s remaining, seal bar green channel is 0.30")
+	AssertEq(ui.npFaceTag:IsShown(), true, "SEAL tag shows at <=3s remaining")
+	AssertEq(ui.npFaceTag:GetText(), "SEAL 2.0s", "SEAL tag shows remaining time")
+
+	-- Higher-priority alert (FACE!) overrides SEAL tag
+	c.Fire("UI_ERROR_MESSAGE", 1, "You are facing the wrong way!")
+	ui:Refresh()
+	AssertEq(ui.npFaceTag:GetText(), "FACE!", "FACE! alert takes priority over SEAL tag")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s2", 678) -- clear facing alert
+
+	-- Advance past 30s expiration -> bar hides
+	c.Advance(2.5)
+	ui:Refresh()
+	AssertEq(ui.npSealBar:IsShown(), false, "Seal bar hides once seal expires")
+
+	-- Recast seal, then disable nameplateBars -> bar hides
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "s3", 20288)
+	ui:Refresh()
+	AssertEq(ui.npSealBar:IsShown(), true, "Seal bar shows again after recast")
+	c.ns.db.nameplateBars = false
+	ui:Refresh()
+	AssertEq(ui.npSealBar:IsShown(), false, "Disabling nameplateBars hides nameplate seal bar")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

@@ -454,6 +454,7 @@ function CombatTracker:OnLogin()
 		self.activeSeal = nil
 		self.activeSealID = nil
 		self.sealExpiresAt = nil
+		self.sealDuration = nil
 		self.needsBlessingAfterDeath = true
 		self.needsAuraAfterDeath = true
 		if ns.db then ns.db.lastOwnBlessing = nil end
@@ -467,6 +468,7 @@ function CombatTracker:Reset()
 	self.activeSeal = nil
 	self.activeSealID = nil
 	self.sealExpiresAt = nil
+	self.sealDuration = nil
 	self.lastEchoAt = nil
 	self.lastSealAtSwing = nil
 	self.swingsWithSeal = 0
@@ -997,6 +999,12 @@ function CombatTracker:RefreshSeal()
 			self.activeSeal = name
 			self.activeSealID = aura.spellId
 			self.seenSeals[name] = true
+			local validDuration = (ns.IsReadable(aura.duration) and type(aura.duration) == "number" and aura.duration > 0) and aura.duration or nil
+			if validDuration then
+				self.sealDuration = validDuration
+			elseif prevSeal ~= name or not self.sealDuration then
+				self.sealDuration = SEAL_DURATION
+			end
 			if validExpiry and validExpiry > GetTime() then
 				self.sealExpiresAt = validExpiry
 			elseif prevSeal ~= name or not self.sealExpiresAt then
@@ -1080,6 +1088,7 @@ function CombatTracker:RefreshSeal()
 			self.activeSeal = nil
 			self.activeSealID = nil
 			self.sealExpiresAt = nil
+			self.sealDuration = nil
 		end
 	else
 		self.aurasSecret = globalSecret or (sawSecret and not sawReadable)
@@ -1420,6 +1429,7 @@ function CombatTracker:OnSpellCast(spellID)
 	self.activeSeal = name
 	self.activeSealID = spellID
 	self.seenSeals[name] = true
+	self.sealDuration = SEAL_DURATION
 	self.sealExpiresAt = GetTime() + SEAL_DURATION
 end
 
@@ -2230,6 +2240,7 @@ function CombatTracker:GetActiveSeal()
 		self.activeSeal = nil
 		self.activeSealID = nil
 		self.sealExpiresAt = nil
+		self.sealDuration = nil
 	end
 	return self.activeSeal
 end
@@ -2572,6 +2583,10 @@ function CombatTracker:GetSealRemaining()
 	local remaining = self.sealExpiresAt - GetTime()
 	if remaining < 0 then return 0 end
 	return remaining
+end
+
+function CombatTracker:GetSealDuration()
+	return (self.sealDuration and self.sealDuration > 0) and self.sealDuration or SEAL_DURATION
 end
 
 function CombatTracker:SetSpellGlow(spellID, glowing)

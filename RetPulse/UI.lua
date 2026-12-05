@@ -765,6 +765,20 @@ function UI:BuildNameplateWidget(classicFrame)
 	npSwingTrack:SetColorTexture(0.05, 0.05, 0.07, 0.80)
 	npSwingBar:Hide()
 
+	-- Compact nameplate seal expiration bar (3px below npSwingBar, or npMain when swing bar is hidden)
+	local npSealBar = CreateFrame("StatusBar", nil, npMain)
+	npSealBar:SetPoint("TOPLEFT", npSwingBar, "BOTTOMLEFT", 0, -1)
+	npSealBar:SetPoint("TOPRIGHT", npSwingBar, "BOTTOMRIGHT", 0, -1)
+	SetPixelHeight(npSealBar, 3)
+	npSealBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+	npSealBar:SetStatusBarColor(0.40, 0.78, 1.0, 0.90)
+	npSealBar:SetMinMaxValues(0, 1)
+	npSealBar:SetValue(0)
+	local npSealTrack = npSealBar:CreateTexture(nil, "BACKGROUND")
+	npSealTrack:SetAllPoints()
+	npSealTrack:SetColorTexture(0.05, 0.05, 0.07, 0.80)
+	npSealBar:Hide()
+
 	-- Compact nameplate Unsealed Wrath echo pips (3 diamonds above npMain)
 	local npPips = {}
 	for i = 1, 3 do
@@ -800,6 +814,7 @@ function UI:BuildNameplateWidget(classicFrame)
 	self.npNextKey = npNextKey
 	self.npFaceTag = npFaceTag
 	self.npSwingBar = npSwingBar
+	self.npSealBar = npSealBar
 	self.npPips = npPips
 end
 
@@ -1320,6 +1335,7 @@ function UI:RefreshInner()
 			end
 		end
 
+		local showNpSwing = false
 		if self.npSwingBar then
 			local swingProg = inCombat and tracker and tracker:GetSwingProgress() or nil
 			if showNpBars and inCombat and tracker and tracker.swingKnown and swingProg ~= nil then
@@ -1331,9 +1347,38 @@ function UI:RefreshInner()
 					self.npSwingBar:SetStatusBarColor(WARN[1], WARN[2], WARN[3], 0.85)
 				end
 				self.npSwingBar:Show()
+				showNpSwing = true
 			else
 				self.npSwingBar:SetValue(0)
 				self.npSwingBar:Hide()
+			end
+		end
+
+		if self.npSealBar then
+			if showNpBars and activeSeal ~= nil and sealLeft ~= nil and sealLeft > 0 then
+				self.npSealBar:ClearAllPoints()
+				if showNpSwing and self.npSwingBar then
+					self.npSealBar:SetPoint("TOPLEFT", self.npSwingBar, "BOTTOMLEFT", 0, -1)
+					self.npSealBar:SetPoint("TOPRIGHT", self.npSwingBar, "BOTTOMRIGHT", 0, -1)
+				else
+					self.npSealBar:SetPoint("TOPLEFT", self.npMain, "BOTTOMLEFT", 0, -2)
+					self.npSealBar:SetPoint("TOPRIGHT", self.npMain, "BOTTOMRIGHT", 0, -2)
+				end
+				local sealDur = (tracker and tracker.GetSealDuration and tracker:GetSealDuration()) or 30
+				local frac = math.max(0, math.min(1, sealLeft / sealDur))
+				self.npSealBar:SetMinMaxValues(0, 1)
+				self.npSealBar:SetValue(frac)
+				if sealLeft <= 3 then
+					self.npSealBar:SetStatusBarColor(1.0, 0.30, 0.22, 0.95)
+				elseif sealLeft <= 5 then
+					self.npSealBar:SetStatusBarColor(WARN[1], WARN[2], WARN[3], 0.95)
+				else
+					self.npSealBar:SetStatusBarColor(0.40, 0.78, 1.0, 0.90)
+				end
+				self.npSealBar:Show()
+			else
+				self.npSealBar:SetValue(0)
+				self.npSealBar:Hide()
 			end
 		end
 
@@ -1359,6 +1404,10 @@ function UI:RefreshInner()
 			elseif outOfRange and rangeReason == "melee" then
 				self.npFaceTag:SetText("MOVE IN")
 				self.npFaceTag:SetTextColor(OOR[1], OOR[2], OOR[3], 1.0)
+				self.npFaceTag:Show()
+			elseif showNpBars and warnSeal and sealLeft and sealLeft > 0 then
+				self.npFaceTag:SetText(string.format("SEAL %s", Fmt(sealLeft)))
+				self.npFaceTag:SetTextColor(1.0, 0.45, 0.25, 1.0)
 				self.npFaceTag:Show()
 			else
 				self.npFaceTag:Hide()

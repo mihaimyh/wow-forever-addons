@@ -22,6 +22,7 @@ function WeaponEngine:OnLogin()
 		self:RefreshTalents()
 	end)
 	self:RefreshTalents()
+	self:InitWeaponTooltip()
 end
 
 local function ParseSpeedFromText(text)
@@ -43,12 +44,7 @@ local function ParseSpeedFromText(text)
 	return nil
 end
 
-local function ReadTooltipWeaponSpeed()
-	if InCombatLockdown and InCombatLockdown() then return nil end
-	if not C_TooltipInfo or not C_TooltipInfo.GetInventoryItem then return nil end
-	local ok, data = pcall(C_TooltipInfo.GetInventoryItem, "player", 16)
-	if not ok or type(data) ~= "table" or ns.IsSecret(data) then return nil end
-	local lines = data.lines
+local function ExtractSpeedFromLines(lines)
 	if type(lines) ~= "table" or ns.IsSecret(lines) then return nil end
 	for _, line in ipairs(lines) do
 		if type(line) == "table" and not ns.IsSecret(line) then
@@ -65,6 +61,14 @@ local function ReadTooltipWeaponSpeed()
 		end
 	end
 	return nil
+end
+
+local function ReadTooltipWeaponSpeed()
+	if InCombatLockdown and InCombatLockdown() then return nil end
+	if not C_TooltipInfo or not C_TooltipInfo.GetInventoryItem then return nil end
+	local ok, data = pcall(C_TooltipInfo.GetInventoryItem, "player", 16)
+	if not ok or type(data) ~= "table" or ns.IsSecret(data) then return nil end
+	return ExtractSpeedFromLines(data.lines)
 end
 
 function WeaponEngine:ReadWeapon()
@@ -175,9 +179,8 @@ function WeaponEngine:RefreshTalents()
 		or ns.IsSpellKnownByName(ns.SPELLS.SEAL_COMMAND)
 end
 
-function WeaponEngine:GetBracket()
-	local speed = self.weaponSpeed
-	if not speed then return "unknown" end
+function WeaponEngine:GetBracketForSpeed(speed)
+	if type(speed) ~= "number" or ns.IsSecret(speed) or speed <= 0 then return "unknown" end
 
 	local mode = (ns.db and ns.db.bracketMode) or "video"
 
@@ -192,6 +195,10 @@ function WeaponEngine:GetBracket()
 	-- Two brackets: Icy Veins treats 2.9 and faster as fast, 3.0+ as slow.
 	if speed < 2.95 then return "fast" end
 	return "slow"
+end
+
+function WeaponEngine:GetBracket()
+	return self:GetBracketForSpeed(self.weaponSpeed)
 end
 
 -- The hint, not the rotation: fast weapons lean Righteousness, slow ones Command.
@@ -235,7 +242,7 @@ function WeaponEngine:HasSealOfCommand()
 	return self.hasSealOfCommand == true
 end
 
-function WeaponEngine:GetRotation()
+function WeaponEngine:GetRotationForSpeed(speed)
 	local rotations, singleSeal, fallback = EnsureRotationTables()
 	local hasUW = (self.hasUnsealedWrath == true) or (ns.db and ns.db.twistWithoutTalent == true)
 
@@ -249,7 +256,7 @@ function WeaponEngine:GetRotation()
 	-- non-UW builds): no echoes exist to justify the 2x SoR -> 1x SoC medium twist,
 	-- so two-handed weapons (>= 2.6s in default mode, >= 3.0s in Icy mode) stay on
 	-- Seal of Command while fast 1H weapons stay on Seal of Righteousness.
-	local bracket = self:GetBracket()
+	local bracket = self:GetBracketForSpeed(speed)
 	if not hasUW then
 		if bracket == "fast" then
 			return singleSeal.right
@@ -258,6 +265,158 @@ function WeaponEngine:GetRotation()
 	end
 
 	return rotations[bracket] or fallback
+end
+
+function WeaponEngine:GetRotation()
+	return self:GetRotationForSpeed(self.weaponSpeed)
+end
+
+local PALADIN_MELEE_SUBCLASSES = {
+	[0] = true, -- Axe1H
+	[1] = true, -- Axe2H
+	[4] = true, -- Mace1H
+	[5] = true, -- Mace2H
+	[6] = true, -- Polearm
+	[7] = true, -- Sword1H
+	[8] = true, -- Sword2H
+}
+
+local REJECTED_EQUIP_LOCS = {
+	INVTYPE_WEAPONOFFHAND = true,
+	INVTYPE_RANGED        = true,
+	INVTYPE_RANGEDRIGHT   = true,
+	INVTYPE_THROWN        = true,
+}
+
+local BRACKET_META = {
+	slow   = { label = "Slow",   r = 1.00, g = 0.85, b = 0.45 },
+	medium = { label = "Medium", r = 0.95, g = 0.90, b = 0.75 },
+	fast   = { label = "Fast",   r = 0.72, g = 0.88, b = 1.00 },
+}
+
+function WeaponEngine:FormatWeaponTooltipHint(speed)
+	local bracket = self:GetBracketForSpeed(speed)
+	local meta = BRACKET_META[bracket]
+	if not meta then return nil end
+
+	local rotation = self:GetRotationForSpeed(speed)
+	if not rotation or not rotation.primary then return nil end
+
+	local sealText
+	if rotation.secondary then
+		sealText = string.format("%dx %s -> %dx %s",
+			rotation.primaryStacks or 3,
+			ns.FormatShortSealName(rotation.primary),
+			rotation.secondaryStacks or 1,
+			ns.FormatShortSealName(rotation.secondary))
+	else
+		sealText = rotation.primary
+	end
+
+	local rightText = string.format("%s (%.2f) - %s", meta.label, speed, sealText)
+	return rightText, meta.r, meta.g, meta.b
+end
+
+local function IsUsableTooltip(tooltip)
+	if not tooltip or ns.IsSecret(tooltip) or type(tooltip) ~= "table" then return false end
+	if type(tooltip.IsForbidden) == "function" then
+		local okF, forbidden = pcall(tooltip.IsForbidden, tooltip)
+		if not okF or ns.IsSecret(forbidden) or forbidden then return false end
+	end
+	return type(tooltip.AddDoubleLine) == "function"
+end
+
+local function ResolveTooltipItemIdentifier(tooltip, data)
+	if type(data) == "table" and not ns.IsSecret(data) then
+		local okId, itemId = pcall(function() return data.id end)
+		if okId and type(itemId) == "number" and not ns.IsSecret(itemId) and itemId > 0 then
+			return itemId
+		end
+	end
+	if type(tooltip.GetItem) == "function" then
+		local okI, _, itemLink = pcall(tooltip.GetItem, tooltip)
+		if okI and type(itemLink) == "string" and not ns.IsSecret(itemLink) and itemLink ~= "" then
+			return itemLink
+		end
+	end
+	return nil
+end
+
+local function IsPaladinMeleeWeapon(itemIdentifier)
+	local fn = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+	if type(fn) ~= "function" then return false end
+	local ok, _, _, _, itemEquipLoc, _, classID, subClassID = pcall(fn, itemIdentifier)
+	if not ok then return false end
+	if not ns.IsReadable(classID) or classID ~= 2 then return false end
+	if not ns.IsReadable(subClassID) or not PALADIN_MELEE_SUBCLASSES[subClassID] then return false end
+	if ns.IsReadable(itemEquipLoc) and type(itemEquipLoc) == "string" and REJECTED_EQUIP_LOCS[itemEquipLoc] then
+		return false
+	end
+	return true
+end
+
+local function ExtractSpeedFromTooltipFontStrings(tooltip)
+	if type(tooltip.GetName) ~= "function" or type(tooltip.NumLines) ~= "function" then return nil end
+	local okN, tipName = pcall(tooltip.GetName, tooltip)
+	local okL, numLines = pcall(tooltip.NumLines, tooltip)
+	if not okN or type(tipName) ~= "string" or ns.IsSecret(tipName) or tipName == "" then return nil end
+	if not okL or type(numLines) ~= "number" or ns.IsSecret(numLines) or numLines <= 0 then return nil end
+
+	for i = 1, numLines do
+		for _, side in ipairs({ "TextRight", "TextLeft" }) do
+			local region = _G and _G[tipName .. side .. i]
+			if region and type(region.GetText) == "function" then
+				local okT, text = pcall(region.GetText, region)
+				if okT then
+					local sp = ParseSpeedFromText(text)
+					if sp then return sp end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+function WeaponEngine:ApplyWeaponTooltipHint(tooltip, data)
+	local db = ns.db
+	if not ns.IsPaladin or not db or not db.enabled or db.weaponTooltipHint == false then return end
+	if not IsUsableTooltip(tooltip) then return end
+
+	local itemIdentifier = ResolveTooltipItemIdentifier(tooltip, data)
+	if not itemIdentifier or not IsPaladinMeleeWeapon(itemIdentifier) then return end
+
+	local speed
+	if type(data) == "table" and not ns.IsSecret(data) then
+		local okLines, lines = pcall(function() return data.lines end)
+		if okLines then
+			speed = ExtractSpeedFromLines(lines)
+		end
+	end
+	if not speed then
+		speed = ExtractSpeedFromTooltipFontStrings(tooltip)
+	end
+	if not speed then return end
+
+	local rightText, r, g, b = self:FormatWeaponTooltipHint(speed)
+	if not rightText then return end
+
+	pcall(tooltip.AddDoubleLine, tooltip, addonName, rightText, 0.784, 0.643, 0.290, r, g, b)
+end
+
+function WeaponEngine:InitWeaponTooltip()
+	if self.tooltipHooked then return end
+	self.tooltipHooked = true
+
+	if TooltipDataProcessor and type(TooltipDataProcessor.AddTooltipPostCall) == "function"
+		and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item ~= nil then
+		pcall(TooltipDataProcessor.AddTooltipPostCall, Enum.TooltipDataType.Item, function(tooltip, data)
+			self:ApplyWeaponTooltipHint(tooltip, data)
+		end)
+	elseif GameTooltip and type(GameTooltip.HookScript) == "function" then
+		pcall(GameTooltip.HookScript, GameTooltip, "OnTooltipSetItem", function(tooltip)
+			self:ApplyWeaponTooltipHint(tooltip, nil)
+		end)
+	end
 end
 
 function WeaponEngine:DebugLine()
