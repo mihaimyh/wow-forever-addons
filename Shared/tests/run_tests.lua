@@ -160,7 +160,7 @@ local function CreateEnv(opts)
 	env._G = env
 
 	local ns = {}
-	for _, file in ipairs({ "Shared/PulseCore.lua", "Shared/PulseUI.lua", "Shared/PulseWizard.lua" }) do
+	for _, file in ipairs({ "Shared/PulseCore.lua", "Shared/PulseUI.lua", "Shared/PulseWheel.lua", "Shared/PulseWizard.lua" }) do
 		local chunk, err = loadfile(file, "t", env)
 		if not chunk then error("Failed to load " .. file .. ": " .. tostring(err)) end
 		chunk("TestAddon", ns)
@@ -536,6 +536,57 @@ Test("7. PulseWizard: key normalization, per-char seen tracking, and combat paus
 	AssertEq(wiz.frame:IsShown(), false, "Closes on Finish/Skip")
 	AssertEq(wiz:IsSeen(), true, "Marks character as seen after Close(true)")
 	AssertEq(c.ns.db.wizardSeenByChar["Tester-Forever"], 1, "Persists version 1 under Name-Realm")
+end)
+
+Test("8. PulseWheel.ParseMouseBinding: parses mouse buttons/modifiers and protects LMB/RMB", function()
+	local c = CreateEnv()
+	local pw = c.ns.PulseWheel
+	Assert(pw ~= nil, "PulseWheel attached to ns")
+
+	local b3 = pw.ParseMouseBinding("BUTTON3")
+	Assert(b3 ~= nil, "BUTTON3 parses")
+	AssertEq(b3.typeAttr, "type3", "BUTTON3 maps to type3")
+	AssertEq(b3.clickAttr, "clickbutton3", "BUTTON3 maps to clickbutton3")
+
+	local mid = pw.ParseMouseBinding("middlebutton")
+	Assert(mid ~= nil, "MiddleButton parses case-insensitively")
+	AssertEq(mid.typeAttr, "type3", "MiddleButton maps to type3")
+	AssertEq(mid.clickAttr, "clickbutton3", "MiddleButton maps to clickbutton3")
+
+	local b4 = pw.ParseMouseBinding("BUTTON4")
+	AssertEq(b4 and b4.typeAttr, "type4", "BUTTON4 maps to type4")
+	AssertEq(b4 and b4.clickAttr, "clickbutton4", "BUTTON4 maps to clickbutton4")
+
+	local b5 = pw.ParseMouseBinding("BUTTON5")
+	AssertEq(b5 and b5.typeAttr, "type5", "BUTTON5 maps to type5")
+	AssertEq(b5 and b5.clickAttr, "clickbutton5", "BUTTON5 maps to clickbutton5")
+
+	local alt1 = pw.ParseMouseBinding("ALT-BUTTON1")
+	AssertEq(alt1 and alt1.typeAttr, "alt-type1", "ALT-BUTTON1 maps to alt-type1")
+	AssertEq(alt1 and alt1.clickAttr, "alt-clickbutton1", "ALT-BUTTON1 maps to alt-clickbutton1")
+
+	local shift2 = pw.ParseMouseBinding("SHIFT-BUTTON2")
+	AssertEq(shift2 and shift2.typeAttr, "shift-type2", "SHIFT-BUTTON2 maps to shift-type2")
+	AssertEq(shift2 and shift2.clickAttr, "shift-clickbutton2", "SHIFT-BUTTON2 maps to shift-clickbutton2")
+
+	local ctrl3 = pw.ParseMouseBinding("CTRL-BUTTON3")
+	AssertEq(ctrl3 and ctrl3.typeAttr, "ctrl-type3", "CTRL-BUTTON3 maps to ctrl-type3")
+	AssertEq(ctrl3 and ctrl3.clickAttr, "ctrl-clickbutton3", "CTRL-BUTTON3 maps to ctrl-clickbutton3")
+
+	local multi = pw.ParseMouseBinding("SHIFT-ALT-CTRL-BUTTON5")
+	AssertEq(multi and multi.typeAttr, "alt-ctrl-shift-type5", "Multi-modifier normalizes to alt-ctrl-shift order")
+	AssertEq(multi and multi.clickAttr, "alt-ctrl-shift-clickbutton5", "Multi-modifier clickbutton matches order")
+
+	AssertEq(pw.ParseMouseBinding("BUTTON1"), nil, "Unmodified BUTTON1 is never hijacked")
+	AssertEq(pw.ParseMouseBinding("BUTTON2"), nil, "Unmodified BUTTON2 is never hijacked")
+	AssertEq(pw.ParseMouseBinding("LeftButton"), nil, "Unmodified LeftButton is never hijacked")
+	AssertEq(pw.ParseMouseBinding("RightButton"), nil, "Unmodified RightButton is never hijacked")
+
+	AssertEq(pw.ParseMouseBinding("F"), nil, "Keyboard key returns nil")
+	AssertEq(pw.ParseMouseBinding("ALT-Q"), nil, "Modified keyboard key returns nil")
+	AssertEq(pw.ParseMouseBinding("MOUSEWHEELUP"), nil, "Mouse wheel returns nil")
+	AssertEq(pw.ParseMouseBinding(""), nil, "Empty string returns nil")
+	AssertEq(pw.ParseMouseBinding(nil), nil, "nil returns nil")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
