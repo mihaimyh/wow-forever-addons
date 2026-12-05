@@ -1,0 +1,26 @@
+## Interface: 16001
+## Title: RoguePulse
+## Notes: Subtlety/Hemorrhage Rogue rotation, bleed/Death Mark tracker, and PvP advisor for WoW: Forever.
+## Author: mdumi
+## Version: 1.0.0
+## SavedVariables: RoguePulseDB
+## IconTexture: Interface\Icons\Ability_Rogue_ShadowStrikes
+## AddonCompartmentFunc: RoguePulse_OnCompartmentClick
+## AddonCompartmentFuncOnEnter: RoguePulse_OnCompartmentEnter
+## AddonCompartmentFuncOnLeave: RoguePulse_OnCompartmentLeave
+
+Libs\PulseCore.lua
+Libs\PulseUI.lua
+Core.lua
+Keybinds.lua
+CombatTracker.lua
+PvPEngine.lua
+PriorityQueue.lua
+Talents.lua
+Diag.lua
+Trace.lua
+UITheme.lua
+FX.lua
+UI.lua
+PortraitRing.lua
+Config.lua
