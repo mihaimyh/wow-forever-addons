@@ -178,7 +178,7 @@ local function CreateEnv(opts)
 		WOW_PROJECT_ID = 18,
 		WOW_PROJECT_CAMELOT = 18,
 		NUM_BAG_SLOTS = 4,
-		SOUNDKIT = { READY_CHECK = 8960, IG_MAINMENU_OPTION_CHECKBOX_ON = 856 },
+		SOUNDKIT = { READY_CHECK = 8960, IG_MAINMENU_OPTION_CHECKBOX_ON = 856, ALARM_CLOCK_WARNING_3 = 12867 },
 		SlashCmdList = {},
 		UIParent = MakeFrame(),
 		GameTooltip = {
@@ -382,9 +382,9 @@ local function CreateEnv(opts)
 			inCombat = v
 			ctrl.Fire(v and "PLAYER_REGEN_DISABLED" or "PLAYER_REGEN_ENABLED")
 		end,
-		SetAuras = function(list)
+		SetAuras = function(list, silent)
 			playerAuras = list
-			if not inCombat then ctrl.Fire("UNIT_AURA", "player") end
+			if not inCombat and not silent then ctrl.Fire("UNIT_AURA", "player") end
 		end,
 		SetResting = function(v) isResting = v; ctrl.Fire("PLAYER_UPDATE_RESTING") end,
 		SetMounted = function(v) isMounted = v; ctrl.Fire("PLAYER_MOUNT_DISPLAY_CHANGED") end,
@@ -1309,6 +1309,96 @@ Test("18. Non-English (ruRU) FoodGuide resolves localized names, links, bag coun
 	c.env.ChatEdit_InsertLink = function(lnk) insertedLink = lnk end
 	ui.drawerRows[1]:Click()
 	AssertEq(insertedLink, ruLink, "Shift-Click inserts localized Russian itemLink into chat")
+end)
+
+Test("19. Buff expiry notification sound fires for Food, Camp, and Sleeping Bag (including post-combat) and respects settings", function()
+	local c = CreateEnv({
+		playerLevel = 26,
+	})
+	local ui = c.ns:GetModule("UI")
+	AssertEq(#c.sounds, 0, "Logging in without buffs does not fire expiry sound")
+
+	-- 1. Well Fed expires while Camp & Bag are still missing -> sound fires once!
+	c.SetAuras({ { name = "Well Fed", spellId = 19705, expirationTime = 1900 } })
+	ui:Refresh()
+	local beforeFoodExpire = #c.sounds
+	c.SetAuras({})
+	ui:Refresh()
+	AssertEq(#c.sounds, beforeFoodExpire + 1, "Expiring Well Fed plays notification sound once")
+	AssertEq(c.sounds[#c.sounds], 12867, "Expiry sound uses ALARM_CLOCK_WARNING_3 kit")
+	ui:Refresh()
+	AssertEq(#c.sounds, beforeFoodExpire + 1, "Subsequent refresh does not replay expiry sound")
+
+	-- 2. Camp buff expires -> sound fires once!
+	c.SetAuras({ { name = "Camp Benefits", spellId = 1229741, expirationTime = 4600 } })
+	ui:Refresh()
+	local beforeCampExpire = #c.sounds
+	c.SetAuras({})
+	ui:Refresh()
+	AssertEq(#c.sounds, beforeCampExpire + 1, "Expiring Camp buff plays notification sound once")
+	AssertEq(c.sounds[#c.sounds], 12867, "Camp expiry uses notification sound")
+
+	-- 3. Sleeping Bag expires mid-combat -> no sound in combat, fires immediately on combat exit!
+	c.SetAuras({ { name = "Well-Rested", spellId = 429959, applications = 3, expirationTime = 8200 } })
+	ui:Refresh()
+	local beforeCombatExpire = #c.sounds
+	c.SetCombat(true)
+	c.SetAuras({})
+	AssertEq(#c.sounds, beforeCombatExpire, "No sound fires during combat lockdown while auras are secret")
+	c.SetCombat(false)
+	AssertEq(#c.sounds, beforeCombatExpire + 1, "Buff that expired mid-combat plays sound immediately on PLAYER_REGEN_ENABLED")
+	AssertEq(c.sounds[#c.sounds], 12867, "Post-combat expiry uses notification sound")
+
+	-- 4. Respects expireSound = false and trackFood = false settings
+	c.ns.db.expireSound = false
+	c.SetAuras({ { name = "Well Fed", spellId = 19705, expirationTime = 1900 } })
+	ui:Refresh()
+	local beforeMuted = #c.sounds
+	c.SetAuras({})
+	ui:Refresh()
+	AssertEq(#c.sounds, beforeMuted, "expireSound=false mutes buff expiry notification")
+
+	c.ns.db.expireSound = true
+	c.ns.db.trackFood = false
+	c.SetAuras({ { name = "Well Fed", spellId = 19705, expirationTime = 1900 } })
+	ui:Refresh()
+	local beforeUntracked = #c.sounds
+	c.SetAuras({})
+	ui:Refresh()
+	AssertEq(#c.sounds, beforeUntracked, "Untracked buff (trackFood=false) does not fire expiry sound")
+end)
+
+Test("20. Buff timers tick down live between UNIT_AURA events and reconcile on expiration", function()
+	local c = CreateEnv({
+		playerLevel = 33,
+		playerAuras = {
+			{ name = "Well Fed", spellId = 1248421, expirationTime = 1000 + 67 },
+			{ name = "Well-Rested", spellId = 429959, applications = 3, expirationTime = 1000 + 1900 },
+			{ name = "Camp Benefits", spellId = 1229741, expirationTime = 1000 + 3600 },
+		},
+	})
+	local ui = c.ns:GetModule("UI")
+	local scan = c.ns:GetModule("Scanner")
+	ui:Refresh()
+	AssertEq(ui.foodPill.text:GetText(), "1m07s", "Initial Food pill shows 1m07s")
+
+	-- Advance 36s WITHOUT firing UNIT_AURA: pill must count down live to 31s (matching Blizzard buff bar)
+	c.Advance(36)
+	ui:Refresh()
+	AssertEq(ui.foodPill.text:GetText(), "31s", "Food pill counts down live to 31s between UNIT_AURA events")
+	AssertEq(scan.auras.wellRestedRemaining, 1864, "Well-Rested remaining ticks down live to 1864s")
+	AssertEq(scan.auras.campBuffRemaining, 3564, "Camp buff remaining ticks down live to 3564s")
+
+	-- Advance past Food expiration WITHOUT UNIT_AURA while aura disappears on server -> RefreshTimers rescans & fires expireSound!
+	local beforeSounds = #c.sounds
+	c.SetAuras({
+		{ name = "Well-Rested", spellId = 429959, applications = 3, expirationTime = 1000 + 1900 },
+		{ name = "Camp Benefits", spellId = 1229741, expirationTime = 1000 + 3600 },
+	}, true)
+	c.Advance(31)
+	ui:Refresh()
+	AssertEq(scan.auras.wellFed, false, "RefreshTimers rescans and clears expired Well Fed even if UNIT_AURA was delayed")
+	AssertEq(#c.sounds, beforeSounds + 1, "Delayed UNIT_AURA expiry still fires notification sound")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

@@ -36,20 +36,25 @@ function Scanner:OnInitialize()
 		wellFedXP = 0,
 		wellFedName = nil,
 		wellFedRemaining = 0,
+		wellFedExpiration = 0,
 		eating = false,
 		eatingRemaining = 0,
+		eatingExpiration = 0,
 		wellRested = false,
 		wellRestedName = nil,
 		wellRestedStacks = 0,
 		wellRestedRemaining = 0,
+		wellRestedExpiration = 0,
 		inSleepingBag = false,
 		campfireNearby = false,
 		campBuff = false,
 		campBuffName = nil,
 		campBuffTip = nil,
 		campBuffRemaining = 0,
+		campBuffExpiration = 0,
 		elixirActive = false,
 		elixirRemaining = 0,
+		elixirExpiration = 0,
 		extraXPBonus = 0,
 		extraXPName = nil,
 	}
@@ -68,7 +73,9 @@ function Scanner:OnInitialize()
 	self.campfireSpell = nil
 	self.hasMainHandEnchant = false
 	self.mainHandEnchantRemaining = 0
+	self.mainHandEnchantExpiration = 0
 	self.hasTwoHandOrMeleeWeapon = false
+	self.lastExpiryRescanAt = 0
 	self.bagsDirty = true
 	self.retryScheduled = false
 end
@@ -116,6 +123,9 @@ function Scanner:OnLogin()
 		self.bagsDirty = true
 		self:ScanAll()
 		self:ScheduleTooltipRetry()
+	end)
+	ns:On("PLAYER_REGEN_ENABLED", function()
+		self:ScanAuras()
 	end)
 end
 
@@ -197,20 +207,25 @@ function Scanner:ScanAuras()
 		wellFedXP = 0,
 		wellFedName = nil,
 		wellFedRemaining = 0,
+		wellFedExpiration = 0,
 		eating = false,
 		eatingRemaining = 0,
+		eatingExpiration = 0,
 		wellRested = false,
 		wellRestedName = nil,
 		wellRestedStacks = 0,
 		wellRestedRemaining = 0,
+		wellRestedExpiration = 0,
 		inSleepingBag = false,
 		campfireNearby = false,
 		campBuff = false,
 		campBuffName = nil,
 		campBuffTip = nil,
 		campBuffRemaining = 0,
+		campBuffExpiration = 0,
 		elixirActive = false,
 		elixirRemaining = 0,
+		elixirExpiration = 0,
 		extraXPBonus = 0,
 		extraXPName = nil,
 	}
@@ -259,10 +274,13 @@ function Scanner:ScanAuras()
 		if type(name) == "string" and name ~= "" then
 			local lower = ns.Utf8Lower(name)
 			local rem = 0
+			local expTime = 0
 			if okExp and ns.IsReadable(exp) and type(exp) == "number" and exp > now then
 				rem = exp - now
+				expTime = exp
 			elseif okExp and ns.IsReadable(exp) and exp == 0 then
 				rem = 99999
+				expTime = -1
 			end
 			local stacks = (okApp and ns.IsReadable(apps) and type(apps) == "number") and apps or 0
 			local id = (okId and ns.IsReadable(spellId) and type(spellId) == "number") and spellId or nil
@@ -298,6 +316,7 @@ function Scanner:ScanAuras()
 				or lower == "food" or lower == "food & drink" or lower:find("^eating") ~= nil then
 				nextState.eating = true
 				nextState.eatingRemaining = rem
+				nextState.eatingExpiration = expTime
 			elseif isSleepingBagChannel then
 				nextState.inSleepingBag = true
 			elseif isWellFedName or (xpPct == 5 and tip and tip:find("killing", 1, true) ~= nil and tip:find("quest", 1, true) == nil) then
@@ -306,6 +325,7 @@ function Scanner:ScanAuras()
 				nextState.wellFedXP = math.max(nextState.wellFedXP, xpPct or 5)
 				if rem > nextState.wellFedRemaining then
 					nextState.wellFedRemaining = rem
+					nextState.wellFedExpiration = expTime
 				end
 			elseif isWellRestedName or isSleepingBagTimed or (xpPct and xpPct >= 1 and xpPct <= 3) then
 				nextState.wellRested = true
@@ -314,11 +334,13 @@ function Scanner:ScanAuras()
 				nextState.wellRestedStacks = math.max(nextState.wellRestedStacks, effStacks)
 				if rem > nextState.wellRestedRemaining then
 					nextState.wellRestedRemaining = rem
+					nextState.wellRestedExpiration = expTime
 				end
 			elseif isElixirAura then
 				nextState.elixirActive = true
 				if rem > nextState.elixirRemaining then
 					nextState.elixirRemaining = rem
+					nextState.elixirExpiration = expTime
 				end
 			else
 				local matchedCamp = false
@@ -330,6 +352,7 @@ function Scanner:ScanAuras()
 					nextState.campBuffTip = tip
 					if rem > nextState.campBuffRemaining then
 						nextState.campBuffRemaining = rem
+						nextState.campBuffExpiration = expTime
 					end
 				else
 					for _, kw in ipairs(CAMP_BUFF_KEYWORDS) do
@@ -340,6 +363,7 @@ function Scanner:ScanAuras()
 							nextState.campBuffTip = tip
 							if rem > nextState.campBuffRemaining then
 								nextState.campBuffRemaining = rem
+								nextState.campBuffExpiration = expTime
 							end
 							break
 						end
@@ -354,6 +378,7 @@ function Scanner:ScanAuras()
 					nextState.campBuffTip = tip
 					if rem > nextState.campBuffRemaining then
 						nextState.campBuffRemaining = rem
+						nextState.campBuffExpiration = expTime
 					end
 				end
 			end
@@ -374,6 +399,7 @@ end
 function Scanner:ScanWeaponEnchant()
 	self.hasMainHandEnchant = false
 	self.mainHandEnchantRemaining = 0
+	self.mainHandEnchantExpiration = 0
 	self.hasTwoHandOrMeleeWeapon = false
 
 	if GetInventoryItemID then
@@ -388,9 +414,67 @@ function Scanner:ScanWeaponEnchant()
 		if ok and ns.IsReadable(hasMH) and hasMH == true then
 			self.hasMainHandEnchant = true
 			if ns.IsReadable(mhExp) and type(mhExp) == "number" and mhExp > 0 then
-				self.mainHandEnchantRemaining = mhExp / 1000
+				local remSec = mhExp / 1000
+				self.mainHandEnchantRemaining = remSec
+				self.mainHandEnchantExpiration = (GetTime and GetTime() or 0) + remSec
 			end
 		end
+	end
+end
+
+local function LiveRemaining(exp, now)
+	if not exp or exp == 0 then return 0 end
+	if exp < 0 then return 99999 end
+	return math.max(0, exp - now)
+end
+
+-- Recompute remaining seconds from cached expirationTime timestamps on every UI tick
+-- so countdowns never freeze between UNIT_AURA events, and rescan if an aura reaches 0.
+function Scanner:RefreshTimers()
+	local now = GetTime and GetTime() or 0
+	local a = self.auras
+	local needsRescan = false
+
+	if a then
+		if a.wellFed then
+			a.wellFedRemaining = LiveRemaining(a.wellFedExpiration, now)
+			if a.wellFedExpiration and a.wellFedExpiration > 0 and now >= a.wellFedExpiration then
+				needsRescan = true
+			end
+		end
+		if a.eating then
+			a.eatingRemaining = LiveRemaining(a.eatingExpiration, now)
+			if a.eatingExpiration and a.eatingExpiration > 0 and now >= a.eatingExpiration then
+				needsRescan = true
+			end
+		end
+		if a.wellRested then
+			a.wellRestedRemaining = LiveRemaining(a.wellRestedExpiration, now)
+			if a.wellRestedExpiration and a.wellRestedExpiration > 0 and now >= a.wellRestedExpiration then
+				needsRescan = true
+			end
+		end
+		if a.campBuff then
+			a.campBuffRemaining = LiveRemaining(a.campBuffExpiration, now)
+			if a.campBuffExpiration and a.campBuffExpiration > 0 and now >= a.campBuffExpiration then
+				needsRescan = true
+			end
+		end
+		if a.elixirActive then
+			a.elixirRemaining = LiveRemaining(a.elixirExpiration, now)
+			if a.elixirExpiration and a.elixirExpiration > 0 and now >= a.elixirExpiration then
+				needsRescan = true
+			end
+		end
+	end
+
+	if self.hasMainHandEnchant and self.mainHandEnchantExpiration and self.mainHandEnchantExpiration > 0 then
+		self.mainHandEnchantRemaining = math.max(0, self.mainHandEnchantExpiration - now)
+	end
+
+	if needsRescan and not (InCombatLockdown and InCombatLockdown()) and (now - (self.lastExpiryRescanAt or 0)) >= 1.0 then
+		self.lastExpiryRescanAt = now
+		self:ScanAuras()
 	end
 end
 
@@ -778,6 +862,7 @@ function Scanner:GetActiveXPBonusPercent()
 end
 
 function Scanner:DebugLine()
+	self:RefreshTimers()
 	local a = self.auras
 	local f = self:GetSelectedFood()
 	return string.format("xp=+%d%% wellFed=%s(%.0fs) bag=%s(%d/3,%.0fs) campNear=%s campBuff=%s(%s,%.0fs) food=%s(plain=%d)",

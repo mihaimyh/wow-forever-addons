@@ -48,6 +48,9 @@ function Config:OnInitialize()
 		AddCheck("readySound", "Play chime when buff completes",
 			"Play a subtle audio cue the instant Well Fed, Campfire 60s sit, or 3/3 Cozy Sleeping Bag finishes so you can stand up immediately.")
 
+		AddCheck("expireSound", "Play sound when Food / Camp / Bag buff expires",
+			"Play a notification sound the moment your Well Fed, Campfire, or Cozy Sleeping Bag buff expires.")
+
 		AddCheck("promptSound", "Play alert sound when a buff becomes missing",
 			"Play a soft quest-log cue once when an XP bonus expires or needs refreshing.")
 

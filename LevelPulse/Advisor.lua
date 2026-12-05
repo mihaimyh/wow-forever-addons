@@ -36,6 +36,7 @@ function Advisor:OnInitialize()
 	self.prevWellFed = false
 	self.prevWellFedRem = 0
 	self.prevCampBuff = false
+	self.prevWellRested = false
 	self.prevBagStacks = 0
 end
 
@@ -45,6 +46,7 @@ function Advisor:OnLogin()
 		self.prevWellFed = scanner.auras.wellFed == true
 		self.prevWellFedRem = scanner.auras.wellFedRemaining or 0
 		self.prevCampBuff = scanner.auras.campBuff == true
+		self.prevWellRested = scanner.auras.wellRested == true
 		self.prevBagStacks = scanner.auras.wellRestedStacks or 0
 	end
 
@@ -66,6 +68,13 @@ function Advisor:PlayReadyChime()
 	if ns.db and ns.db.readySound == false then return end
 	if not PlaySound or not SOUNDKIT then return end
 	local kit = SOUNDKIT.READY_CHECK or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON
+	if kit then pcall(PlaySound, kit) end
+end
+
+function Advisor:PlayExpireSound()
+	if ns.db and ns.db.expireSound == false then return end
+	if not PlaySound then return end
+	local kit = (SOUNDKIT and (SOUNDKIT.ALARM_CLOCK_WARNING_3 or SOUNDKIT.TELL_MESSAGE or SOUNDKIT.MAP_PING or SOUNDKIT.READY_CHECK)) or 12867
 	if kit then pcall(PlaySound, kit) end
 end
 
@@ -186,9 +195,19 @@ function Advisor:CheckCompletions(auras, now)
 		self:PlayReadyChime()
 	end
 
+	-- Notify if a previously active Food, Camp, or Sleeping Bag buff expired
+	local db = ns.db or {}
+	local foodExpired = self.prevWellFed and not auras.wellFed and (db.trackFood ~= false)
+	local bagExpired = self.prevWellRested and not auras.wellRested and (db.trackSleepingBag ~= false)
+	local campExpired = self.prevCampBuff and not auras.campBuff and (db.trackCampfireSit ~= false or db.trackCampfirePlace ~= false)
+	if foodExpired or bagExpired or campExpired then
+		self:PlayExpireSound()
+	end
+
 	self.prevWellFed = auras.wellFed == true
 	self.prevWellFedRem = auras.wellFedRemaining or 0
 	self.prevCampBuff = auras.campBuff == true
+	self.prevWellRested = auras.wellRested == true
 	self.prevBagStacks = auras.wellRestedStacks or 0
 end
 
@@ -204,6 +223,10 @@ function Advisor:Evaluate()
 	if not db.enabled or not scanner or not tel then
 		self.current = nil
 		return nil
+	end
+
+	if scanner.RefreshTimers then
+		scanner:RefreshTimers()
 	end
 
 	if scanner.bagsDirty and not (InCombatLockdown and InCombatLockdown()) then
@@ -493,6 +516,9 @@ function Advisor:FormatActiveBadges()
 	local scanner = ns:GetModule("Scanner")
 	local tel = ns:GetModule("Telemetry")
 	if not scanner then return "" end
+	if scanner.RefreshTimers then
+		scanner:RefreshTimers()
+	end
 	local a = scanner.auras
 	local Fmt = ns.UITheme.FmtDuration
 	local parts = {}

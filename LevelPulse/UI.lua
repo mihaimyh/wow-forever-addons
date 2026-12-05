@@ -92,6 +92,7 @@ function UI:ShowStatusTooltip(anchorFrame)
 	local tel = ns:GetModule("Telemetry")
 	local adv = ns:GetModule("Advisor")
 	if not scanner or not tel or not adv then return end
+	if scanner.RefreshTimers then scanner:RefreshTimers() end
 
 	local a = scanner.auras
 	local Fmt = T.FmtDuration

@@ -144,6 +144,7 @@ local DEFAULTS = {
 	trackElixirs = false,        -- opt-in: suggest stat Elixirs carried in bags
 	trackWeaponStones = false,   -- opt-in: suggest Sharpening / Weightstones carried in bags
 	readySound = true,           -- subtle chime when eating / camping / 3/3 sleeping bag completes
+	expireSound = true,          -- notification sound when Well Fed, Camp, or Cozy Sleeping Bag expires
 	promptSound = false,         -- optional sound when a new XP buff becomes missing
 	visualEffects = true,        -- procedural glow & pulse effects when XP bonuses are missing
 	forceAtMaxLevel = false,     -- allow testing HUD at level 60
