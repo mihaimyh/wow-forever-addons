@@ -1,0 +1,18 @@
+## Interface: 16001
+## Title: ThankPulse
+## Notes: Automatically whispers a localized thank-you when another player buffs you in the open world.
+## Author: mdumi
+## Version: 1.0.0
+## SavedVariables: ThankPulseDB
+## IconTexture: Interface\Icons\Spell_Holy_WordFortitude
+## AddonCompartmentFunc: ThankPulse_OnCompartmentClick
+## AddonCompartmentFuncOnEnter: ThankPulse_OnCompartmentEnter
+## AddonCompartmentFuncOnLeave: ThankPulse_OnCompartmentLeave
+
+Libs\PulseCore.lua
+Libs\PulseUI.lua
+Locales.lua
+Core.lua
+Detector.lua
+Whisper.lua
+Config.lua
