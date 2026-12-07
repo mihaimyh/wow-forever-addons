@@ -2,6 +2,18 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.7.0] - 2026-12-08
+
+### Added
+- **Weapon tooltip seal hint** (`WeaponEngine.lua`): 1-line melee weapon tooltip speed bracket & recommended seal hint (`weaponTooltipHint` toggle).
+- **Compact nameplate seal expiration bar** (`UI.lua`): draining seal timer bar with color shifts (`<=5s` / `<=3s`) and `SEAL` tag under `nameplateBars`.
+- **Unit-frame mouse binding forwarding** (`Libs/PulseWheel.lua`, `CCWheel.lua`): forwards bound mouse keybinds on Blizzard Party, CompactParty, CompactRaid, ClickCastFrames, and dynamic unit frames.
+
+### Fixed
+- **Non-blocking Righteous Fury warning** (`UI.lua`): active Righteous Fury in a group no longer hides missing self Blessings, Paladin Auras, group/target Blessings, Nameplate Mode, or pre-combat rotation; displays a compact `RF ON!` pill beside the header (and `RF ON!` tag in Nameplate Mode) while actionable reminders or rotation are shown, falling back to the full `THREAT BUFF ON!` card only when idle with all buffs active.
+- **Compact HUD header alignment** (`UI.lua`): aligned the `RETPULSE` header caption with the text/pip column so it no longer overlaps the main icon border in compact height.
+- **`LEARNED_SPELL_IN_SKILL_LINE` event handling** (`Libs/PulseCore.lua`, `Core.lua`): fixed spell-learning refresh handling.
+
 ## [2.6.0] - 2026-12-04
 
 ### Added
