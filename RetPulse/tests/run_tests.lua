@@ -6940,6 +6940,208 @@ Test("121. UI: Nameplate seal expiration bar drains 30s -> 0s, shifts color at <
 	AssertEq(ui.npSealBar:IsShown(), false, "Disabling nameplateBars hides nameplate seal bar")
 end)
 
+Test("122. Righteous Fury warning does not block missing buffs, aura, group blessings, or pre-combat rotation", function()
+	local role = "DAMAGER"
+	local targetExists = false
+	local targetHostile = false
+	local playerAuras = {
+		{ name = "Righteous Fury", spellId = 25780, sourceUnit = "player", expirationTime = 4000 },
+	}
+	local partyAuras = {
+		party1 = {},
+	}
+	local currentPlate = nil
+
+	local c = CreateEnv({
+		inCombat = false,
+		targetExists = false,
+		targetHostile = false,
+		knownSpells = {
+			["Blessing of Kings"] = 20217,
+			["Blessing of Might"] = 19740,
+			["Blessing of Wisdom"] = 19742,
+			["Retribution Aura"] = 7294,
+			["Seal of Righteousness"] = 20288,
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+		},
+		usableSpells = {
+			["Blessing of Kings"] = true,
+			["Blessing of Might"] = true,
+			["Blessing of Wisdom"] = true,
+			["Retribution Aura"] = true,
+			["Seal of Righteousness"] = true,
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+		},
+	})
+	c.env.IsInGroup = function() return true end
+	c.env.IsInRaid = function() return false end
+	c.env.GetNumGroupMembers = function() return 2 end
+	c.env.UnitGroupRolesAssigned = function() return role end
+	c.env.UnitExists = function(u)
+		if u == "target" then return targetExists end
+		return partyAuras[u] ~= nil
+	end
+	c.env.UnitCanAttack = function(_, u)
+		if u == "target" then return targetHostile end
+		return false
+	end
+	c.env.UnitIsFriend = function(_, u)
+		if u == "target" then return not targetHostile end
+		return true
+	end
+	c.env.UnitIsConnected = function() return true end
+	c.env.UnitIsDeadOrGhost = function() return false end
+	c.env.UnitIsUnit = function(a, b) return a == b end
+	c.env.UnitClass = function(u)
+		if u == "party1" then return "WARRIOR", "WARRIOR" end
+		return "PALADIN", "PALADIN"
+	end
+	c.env.UnitName = function(u)
+		if u == "party1" then return "Grom" end
+		return "Paladin"
+	end
+	c.env.UnitPowerType = function(u)
+		if u == "party1" then return 1 end
+		return 0
+	end
+	c.env.C_Spell.IsSpellInRange = function(_, u)
+		if u == "party1" then return true end
+		return true
+	end
+	c.env.C_UnitAuras.GetAuraDataByIndex = function(u, idx)
+		if u == "player" then return playerAuras[idx] end
+		return partyAuras[u] and partyAuras[u][idx] or nil
+	end
+	c.env.C_NamePlate.GetNamePlateForUnit = function(unit)
+		if unit == "target" then return currentPlate end
+		return nil
+	end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	local ui = c.ns:GetModule("UI")
+	local attrs = {}
+	ui.clickBtn.SetAttribute = function(_, k, v) attrs[k] = v end
+	ui.clickSpell = nil
+	ui.clickUnit = nil
+
+	-- 1. Missing self Blessing surfaces ahead of RF, arms click-to-cast, and shows non-blocking RF badge
+	tracker:RefreshSeal()
+	ui:Refresh()
+	AssertEq(ui.status:GetText(), "BUFF MISSING", "Missing self Blessing must surface even when Righteous Fury is on")
+	AssertEq(ui.clickSpell, "Blessing of Kings", "Click-to-cast must track missing Blessing of Kings")
+	AssertEq(ui.clickUnit, "player", "Click-to-cast must track player for self Blessing")
+	AssertEq(attrs.spell, "Blessing of Kings", "Click-to-cast must arm missing Blessing of Kings")
+	AssertEq(attrs.unit, "player", "Click-to-cast must target player for self Blessing")
+	AssertEq(ui.threatBadge:IsShown(), true, "Non-blocking RF ON! badge must show while Blessing reminder is active")
+	AssertEq(ui.threatBadgeText:GetText(), "RF ON!", "Threat badge must read RF ON!")
+
+	-- 2. Self Blessing active -> missing Aura surfaces with RF ON! badge
+	playerAuras[2] = { name = "Blessing of Kings", spellId = 20217, sourceUnit = "player", expirationTime = 4000 }
+	tracker:RefreshSeal()
+	ui:Refresh()
+	AssertEq(ui.status:GetText(), "AURA MISSING", "Missing Aura must surface even when Righteous Fury is on")
+	AssertEq(attrs.spell, "Retribution Aura", "Click-to-cast must arm missing Retribution Aura")
+	AssertEq(ui.threatBadge:IsShown(), true, "RF ON! badge stays shown while Aura reminder is active")
+
+	-- 3. Aura active -> missing group Blessing surfaces with RF ON! badge
+	playerAuras[3] = { name = "Retribution Aura", spellId = 7294, sourceUnit = "player", expirationTime = 0 }
+	tracker:RefreshSeal()
+	ui:Refresh()
+	AssertEq(ui.status:GetText(), "BUFF: |cffc79c6eGrom|r", "Missing group Blessing must surface even when Righteous Fury is on")
+	AssertEq(attrs.spell, "Blessing of Kings", "Click-to-cast must arm group Blessing of Kings")
+	AssertEq(attrs.unit, "party1", "Click-to-cast must target party1")
+	AssertEq(ui.threatBadge:IsShown(), true, "RF ON! badge stays shown while group Blessing reminder is active")
+
+	-- 4. Party buffed + hostile target out of combat -> rotation spell surfaces, RF badge shown, nameplate mode works
+	partyAuras.party1 = { { name = "Blessing of Kings", spellId = 20217, sourceUnit = "player", expirationTime = 4000 } }
+	targetExists = true
+	targetHostile = true
+	tracker:RefreshSeal()
+	ui:Refresh()
+	AssertEq(ui.label:GetText(), "Seal of Righteousness", "Pre-combat rotation must surface on hostile target with RF on")
+	AssertEq(ui.threatBadge:IsShown(), true, "RF ON! badge stays shown alongside pre-combat rotation")
+
+	currentPlate = {
+		IsForbidden = function() return false end,
+		IsVisible = function() return true end,
+		_points = {},
+		SetPoint = function() end,
+	}
+	c.ns.db.nameplateMode = true
+	ui:Refresh()
+	AssertEq(ui.npFrame:IsShown(), true, "Nameplate mode must not be blocked by passive RF warning when targeting enemy")
+	AssertEq(ui.npFaceTag:IsShown(), true, "Nameplate tag must display RF ON! when no higher-priority alert is active")
+	AssertEq(ui.npFaceTag:GetText(), "RF ON!", "Nameplate tag text must be RF ON!")
+
+	-- 5. Idle (no hostile target, all buffs active) -> main slot falls back to Righteous Fury and hides redundant badge
+	c.ns.db.nameplateMode = false
+	currentPlate = nil
+	targetExists = false
+	targetHostile = false
+	ui:Refresh()
+	AssertEq(ui.status:GetText(), "THREAT BUFF ON!", "Idle HUD with all buffs up falls back to THREAT BUFF ON!")
+	AssertEq(attrs.spell, nil, "Click-to-cast disarms when THREAT BUFF ON! is in main slot")
+	AssertEq(ui.threatBadge:IsShown(), false, "Redundant RF ON! badge hides when main slot already shows THREAT BUFF ON!")
+
+	-- 6. Role becomes TANK or warnRighteousFury disabled -> RF badge stays hidden
+	role = "TANK"
+	targetExists = true
+	targetHostile = true
+	ui:Refresh()
+	AssertEq(ui.threatBadge:IsShown(), false, "Assigned Tank must not see RF ON! badge")
+	role = "DAMAGER"
+	c.ns.db.warnRighteousFury = false
+	ui:Refresh()
+	AssertEq(ui.threatBadge:IsShown(), false, "Disabling warnRighteousFury must hide RF ON! badge")
+
+	-- 7. Russian (ruRU) locale: localized Righteous Fury does not block localized Blessing
+	local ruAuras = {
+		{ name = "Праведное неистовство", spellId = 25780, sourceUnit = "player", expirationTime = 4000 },
+	}
+	local cRu = CreateEnv({
+		locale = "ruRU",
+		inCombat = false,
+		targetExists = false,
+		spellById = RU_SPELL_BY_ID,
+		knownSpells = {
+			["Благословение королей"] = 20217,
+			["Аура воздаяния"] = 7294,
+			["Печать праведности"] = 20288,
+			["Правосудие"] = 20271,
+			["Удар воина Света"] = 678,
+		},
+		usableSpells = {
+			["Благословение королей"] = true,
+			["Аура воздаяния"] = true,
+			["Печать праведности"] = true,
+			["Правосудие"] = true,
+			["Удар воина Света"] = true,
+		},
+	})
+	cRu.env.IsInGroup = function() return true end
+	cRu.env.UnitGroupRolesAssigned = function() return "DAMAGER" end
+	cRu.env.C_UnitAuras.GetAuraDataByIndex = function(u, idx)
+		if u == "player" then return ruAuras[idx] end
+		return nil
+	end
+
+	local ruTracker = cRu.ns:GetModule("CombatTracker")
+	local ruUi = cRu.ns:GetModule("UI")
+	ruTracker:RefreshSeal()
+	ruUi:Refresh()
+	AssertEq(ruUi.status:GetText(), "BUFF MISSING", "ruRU: Missing localized Blessing must surface with Righteous Fury active")
+	AssertEq(ruUi.threatBadge:IsShown(), true, "ruRU: Non-blocking RF ON! badge must show alongside BUFF MISSING")
+
+	ruAuras[2] = { name = "Благословение королей", spellId = 20217, sourceUnit = "player", expirationTime = 4000 }
+	ruAuras[3] = { name = "Аура воздаяния", spellId = 7294, sourceUnit = "player", expirationTime = 0 }
+	ruTracker:RefreshSeal()
+	ruUi:Refresh()
+	AssertEq(ruUi.status:GetText(), "THREAT BUFF ON!", "ruRU: Idle HUD with all buffs active falls back to THREAT BUFF ON!")
+	AssertEq(ruUi.threatBadge:IsShown(), false, "ruRU: Redundant RF ON! badge hides when main slot shows THREAT BUFF ON!")
+end)
+
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	os.exit(1)

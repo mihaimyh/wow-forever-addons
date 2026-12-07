@@ -223,11 +223,32 @@ function UI:Build()
 	T.SetPixelWidth(accent, T.ACCENT_W)
 	accent:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.75)
 
-	-- Caption top-left so it never fights the NEXT dock.
+	-- Caption aligned with text/pip column so compact height never collides with main icon border.
+	local headerX = (T.INSET or 8) + 2 + MAIN_SIZE + 6 + T.GAP
 	local caption = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	caption:SetPoint("TOPLEFT", 8, -4)
+	caption:SetPoint("TOPLEFT", frame, "TOPLEFT", headerX, -4)
 	caption:SetText("RETPULSE")
 	caption:SetTextColor(GOLD[1], GOLD[2], GOLD[3], 0.35)
+
+	local threatBadge = CreateFrame("Frame", nil, frame)
+	threatBadge:SetPoint("LEFT", caption, "RIGHT", 6, 0)
+	SetPixelSize(threatBadge, 46, 13)
+	threatBadge:Hide()
+
+	local threatBadgeBg = threatBadge:CreateTexture(nil, "BACKGROUND")
+	threatBadgeBg:SetAllPoints()
+	threatBadgeBg:SetColorTexture(0.28, 0.04, 0.04, 0.90)
+
+	local threatBadgeBorder = threatBadge:CreateTexture(nil, "BORDER")
+	threatBadgeBorder:SetPoint("TOPLEFT", -1, 1)
+	threatBadgeBorder:SetPoint("BOTTOMRIGHT", 1, -1)
+	threatBadgeBorder:SetColorTexture(1.0, 0.28, 0.22, 0.85)
+
+	local threatBadgeText = threatBadge:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	threatBadgeText:SetPoint("CENTER", threatBadge, "CENTER", 0, 0)
+	threatBadgeText:SetJustifyH("CENTER")
+	threatBadgeText:SetTextColor(1.0, 0.38, 0.32, 1)
+	threatBadgeText:SetText("RF ON!")
 
 	-- Main icon hub (kept as `dial` for tests / debug). Never SetMask on Forever.
 	local dial = CreateFrame("Frame", nil, frame)
@@ -387,6 +408,8 @@ function UI:Build()
 	local okNp, errNp = pcall(self.BuildNameplateWidget, self, frame)
 	if not okNp then ns:RecordError("BuildNameplateWidget", errNp) end
 	self.caption = caption
+	self.threatBadge = threatBadge
+	self.threatBadgeText = threatBadgeText
 	self.accent = accent
 	self.dial = dial
 	self.pipRow = pipRow
@@ -958,11 +981,11 @@ function UI:RefreshInner()
 	if not inCombat and tracker and tracker.GetMissingDispel then
 		dispelSpell, dispelUnit, dispelName = tracker:GetMissingDispel()
 	end
-	local threatWarning = (not inCombat and not dispelSpell and tracker and tracker.GetThreatBuffWarning) and tracker:GetThreatBuffWarning() or nil
-	local missingBlessing = (not inCombat and not dispelSpell and not threatWarning) and tracker and tracker.GetMissingBlessing and tracker:GetMissingBlessing() or nil
-	local missingAura = (not inCombat and not dispelSpell and not threatWarning and not missingBlessing) and tracker and tracker.GetMissingAura and tracker:GetMissingAura() or nil
+	local threatWarning = (not inCombat and tracker and tracker.GetThreatBuffWarning) and tracker:GetThreatBuffWarning() or nil
+	local missingBlessing = (not inCombat and not dispelSpell and tracker and tracker.GetMissingBlessing) and tracker:GetMissingBlessing() or nil
+	local missingAura = (not inCombat and not dispelSpell and not missingBlessing and tracker and tracker.GetMissingAura) and tracker:GetMissingAura() or nil
 	local missingGroupSpell, missingGroupUnit, missingGroupName
-	if not inCombat and not dispelSpell and not threatWarning and not missingBlessing and not missingAura and tracker then
+	if not inCombat and not dispelSpell and not missingBlessing and not missingAura and tracker then
 		if tracker.GetMissingTargetBlessing then
 			missingGroupSpell, missingGroupUnit, missingGroupName = tracker:GetMissingTargetBlessing()
 		end
@@ -972,8 +995,9 @@ function UI:RefreshInner()
 	end
 
 	local placing = (not db.locked) and GetTime() < (self.revealUntil or 0)
-	local hasReminder = (dispelSpell ~= nil) or (threatWarning ~= nil) or (missingBlessing ~= nil) or (missingAura ~= nil) or (missingGroupSpell ~= nil)
-	local targetPlate = (not hasReminder) and self:GetTargetNameplate(db, hasHostile) or nil
+	local hasActionReminder = (dispelSpell ~= nil) or (missingBlessing ~= nil) or (missingAura ~= nil) or (missingGroupSpell ~= nil)
+	local hasReminder = hasActionReminder or (threatWarning ~= nil)
+	local targetPlate = (not hasActionReminder) and self:GetTargetNameplate(db, hasHostile) or nil
 	local useNameplate = (targetPlate ~= nil) and (self.npFrame ~= nil)
 
 	if useNameplate then
@@ -1025,15 +1049,8 @@ function UI:RefreshInner()
 			nextAction = current
 		end
 		current = dispelSpell
-	elseif threatWarning then
-		if current and current ~= threatWarning then
-			nextAction = current
-		end
-		current = threatWarning
 	elseif missingBlessing then
-		if missingAura then
-			nextAction = missingAura
-		elseif current and current ~= missingBlessing then
+		if current and current ~= missingBlessing then
 			nextAction = current
 		end
 		current = missingBlessing
@@ -1047,6 +1064,12 @@ function UI:RefreshInner()
 			nextAction = current
 		end
 		current = missingGroupSpell
+	elseif threatWarning and not current then
+		current = threatWarning
+	end
+
+	if self.threatBadge then
+		self.threatBadge:SetShown((threatWarning ~= nil) and (current ~= threatWarning))
 	end
 
 	local displayName = current
@@ -1408,6 +1431,10 @@ function UI:RefreshInner()
 			elseif showNpBars and warnSeal and sealLeft and sealLeft > 0 then
 				self.npFaceTag:SetText(string.format("SEAL %s", Fmt(sealLeft)))
 				self.npFaceTag:SetTextColor(1.0, 0.45, 0.25, 1.0)
+				self.npFaceTag:Show()
+			elseif threatWarning then
+				self.npFaceTag:SetText("RF ON!")
+				self.npFaceTag:SetTextColor(1.0, 0.28, 0.22, 1.0)
 				self.npFaceTag:Show()
 			else
 				self.npFaceTag:Hide()
