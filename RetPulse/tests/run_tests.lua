@@ -7252,6 +7252,121 @@ Test("123. TalentAdvisor handles off-build Retribution filler points without rec
 	AssertEq(planEye.nextTalent, "Unsealed Wrath", "DPS preset with Eye for an Eye at 30 Ret pts must recommend Unsealed Wrath")
 end)
 
+Test("124. Unsealed Wrath: killing blow keeps echo, real Echo of Command (1311703) syncs OOC, and group misses are filtered", function()
+	local c = CreateEnv({
+		playerLevel = 40,
+		weaponSpeed = 3.3,
+		knownSpells = {
+			["Unsealed Wrath"] = 1310735,
+			["Seal of Command"] = 20375,
+			["Seal of Righteousness"] = 20288,
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+		},
+		usableSpells = {
+			["Seal of Command"] = true,
+			["Seal of Righteousness"] = true,
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+		},
+	})
+	local tracker = c.ns:GetModule("CombatTracker")
+
+	-- 1. Killing blow: swing lands in melee, target dies 0.02s later (targetExists=false, swingInRange=false)
+	c.SetCombat(true)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc1", 20375)
+	c.Advance(1.6)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.02)
+	c.SetTargetExists(false)
+	c.SetSwingInRange(false)
+	c.Advance(0.30) -- > MISS_WINDOW (0.25s)
+	AssertEq(tracker:GetEchoes(), 1, "Killing blow must still award 1 echo after target dies")
+
+	-- 2. Group UNIT_COMBAT filtering:
+	-- 2a. In a party, a teammate's MISS at +0.15s (> GROUP_MISS_WINDOW 0.08s) must NOT cancel our echo
+	c.SetTargetExists(true)
+	c.SetSwingInRange(true)
+	c.env.IsInGroup = function() return true end
+	c.Advance(3.2)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.15)
+	c.Fire("UNIT_COMBAT", "target", "MISS")
+	c.Advance(0.20)
+	AssertEq(tracker:GetEchoes(), 2, "Teammate MISS at +0.15s in group must not cancel Paladin echo")
+
+	-- 2b. Even a teammate MISS at +0.01s is overridden when UNIT_AURA player fires at +0.02s
+	c.Advance(3.2)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.01)
+	c.Fire("UNIT_COMBAT", "target", "PARRY")
+	c.Advance(0.02)
+	c.Fire("UNIT_AURA", "player")
+	c.Advance(0.30)
+	AssertEq(tracker:GetEchoes(), 3, "UNIT_AURA player within 0.12s confirms echo hit over teammate PARRY")
+
+	-- 2c. A player's own spell cast UNIT_AURA within 0.04s must NOT falsely confirm a miss
+	tracker.echoes = 1
+	c.Advance(3.2)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.01)
+	c.Fire("UNIT_COMBAT", "target", "MISS")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs1", 678)
+	c.Fire("UNIT_AURA", "player")
+	c.Advance(0.30)
+	AssertEq(tracker:GetEchoes(), 1, "Own cast UNIT_AURA must not confirm a missed swing at +0.01s")
+
+	-- 2d. Solo: real DODGE at +0.10s (<= MISS_WINDOW 0.25s) with no UNIT_AURA still cancels the echo
+	c.env.IsInGroup = function() return false end
+	c.Advance(3.2)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.10)
+	c.Fire("UNIT_COMBAT", "target", "DODGE")
+	c.Advance(0.25)
+	AssertEq(tracker:GetEchoes(), 1, "Solo DODGE at +0.10s must cancel the echo")
+
+	-- 3. Real Echo of Command (1311703) & dynamic Echo of Righteousness aura reading OOC
+	local oocAuras = {
+		{ name = "Seal of Command", spellId = 20918, expirationTime = c.env.GetTime() + 20, duration = 30, sourceUnit = "player" },
+		{ name = "Echo of Command", spellId = 1311703, applications = 2, expirationTime = c.env.GetTime() + 12, duration = 15, sourceUnit = "player" },
+	}
+	c.env.C_UnitAuras.GetAuraDataByIndex = function(unit, idx)
+		if unit == "player" then return oocAuras[idx] end
+		return nil
+	end
+	c.env.C_UnitAuras.GetPlayerAuraBySpellID = function(spellId)
+		for _, a in ipairs(oocAuras) do
+			if a.spellId == spellId then return a end
+		end
+		return nil
+	end
+
+	-- Leaving combat calls RefreshSeal and resyncs real Echo of Command stacks (2) + seal + timer
+	c.SetCombat(false)
+	AssertEq(tracker:GetEchoes(), 2, "OOC PLAYER_REGEN_ENABLED syncs real Echo of Command stacks (2)")
+	AssertEq(tracker.auraReadable, true, "Real Echo of Command aura marks auraReadable = true")
+	AssertEq(tracker.lastSealAtSwing, "Seal of Command", "Echo of Command sets lastSealAtSwing = Seal of Command")
+	Assert(math.abs((tracker:GetEchoRemaining() or 0) - 12) < 0.1, "Echo remaining time syncs from Echo of Command expirationTime")
+	AssertEq(tracker:ReadAuraEchoes(), 2, "ReadAuraEchoes reads Echo of Command 1311703 directly")
+
+	-- Dynamic discovery of another Echo aura by name ("Echo of Righteousness", new spellId 1311704)
+	oocAuras = {
+		{ name = "Seal of Righteousness", spellId = 20290, expirationTime = c.env.GetTime() + 25, duration = 30, sourceUnit = "player" },
+		{ name = "Echo of Righteousness", spellId = 1311704, applications = 1, expirationTime = c.env.GetTime() + 14, duration = 15, sourceUnit = "player" },
+	}
+	tracker:RefreshSeal()
+	AssertEq(tracker:GetEchoes(), 1, "OOC RefreshSeal syncs dynamically discovered Echo of Righteousness stacks")
+	AssertEq(tracker.lastSealAtSwing, "Seal of Righteousness", "Echo of Righteousness resolves lastSealAtSwing")
+	AssertEq(tracker:ReadAuraEchoes(), 1, "ReadAuraEchoes caches and reads newly discovered Echo ID 1311704")
+
+	-- Clean OOC scan with no Echo aura clears stale echoes to 0
+	oocAuras = {
+		{ name = "Seal of Command", spellId = 20918, expirationTime = c.env.GetTime() + 25, duration = 30, sourceUnit = "player" },
+	}
+	tracker:RefreshSeal()
+	AssertEq(tracker:GetEchoes(), 0, "Clean OOC scan with no Echo buff clears stale echoes to 0")
+end)
+
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	os.exit(1)

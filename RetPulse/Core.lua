@@ -1024,11 +1024,17 @@ function ns:RunDebug()
 	end)
 
 	Probe("Unsealed Wrath aura", function()
+		local tracker = ns:GetModule("CombatTracker")
+		if tracker and tracker.ReadAuraEchoes then
+			local stacks = tracker:ReadAuraEchoes()
+			if stacks ~= nil then
+				return "stacks", stacks
+			end
+			return "not on player"
+		end
 		if not C_UnitAuras or not C_UnitAuras.GetPlayerAuraBySpellID then return "missing" end
-		local id = C_Spell.GetSpellIDForSpellIdentifier(ns.SPELLS.UNSEALED_WRATH)
-		if type(id) ~= "number" then return "no spell id" end
-		local aura = C_UnitAuras.GetPlayerAuraBySpellID(id)
-		if not aura then return "not on player", id end
+		local aura = C_UnitAuras.GetPlayerAuraBySpellID(ns.SPELLS.UNSEALED_WRATH)
+		if not aura then return "not on player", ns.SPELLS.UNSEALED_WRATH end
 		return "stacks", aura.applications, aura.expirationTime
 	end)
 

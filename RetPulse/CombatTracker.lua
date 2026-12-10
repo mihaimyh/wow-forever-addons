@@ -14,9 +14,17 @@ local CombatTracker = ns:NewModule("CombatTracker")
 
 local ECHO_DURATION = 15
 local MAX_ECHOES = 3
-local ECHO_AURA_ID = 1310735
+local ECHO_TALENT_ID = 1310735
+local ECHO_COMMAND_ID = 1311703 -- verified live in WoW: Forever 16001 (Echo of Command)
+local ECHO_AURA_ID = ECHO_TALENT_ID
+local ECHO_AURA_IDS = {
+	[ECHO_TALENT_ID] = true,
+	[ECHO_COMMAND_ID] = true,
+}
 local SEAL_DURATION = 30
-local MISS_WINDOW = 0.9
+local MISS_WINDOW = 0.25
+local GROUP_MISS_WINDOW = 0.08
+local AURA_CONFIRM_WINDOW = 0.12
 local SafeBool = ns.SafeBool
 local IsSpellKnownByName = ns.IsSpellKnownByName
 local NormalizePlayerName = ns.NormalizePlayerName
@@ -140,7 +148,10 @@ function CombatTracker:OnLogin()
 	end)
 
 	ns:On("UNIT_AURA", function(_, unit)
-		if unit == "player" then self:RefreshSeal() end
+		if unit == "player" then
+			self:OnPlayerAura()
+			self:RefreshSeal()
+		end
 	end)
 
 	ns:On("UNIT_SPELLCAST_SENT", function(_, unit, targetName)
@@ -235,6 +246,9 @@ function CombatTracker:OnLogin()
 		-- Retry the Cooldown Manager scan a few times, then stop walking UIParent.
 		if (not self.cdmFrames or #self.cdmFrames == 0) and (self.cdmAttempts or 0) < 4 then
 			self:RefreshCdm()
+		end
+		if not InCombatLockdown() then
+			self:RefreshSeal()
 		end
 	end)
 
@@ -531,11 +545,40 @@ function CombatTracker:OnSwing(duration, swingType)
 		self:ConfirmSwing(self.pendingSwing)
 	end
 
-	local pending = { at = GetTime(), seal = self:GetActiveSeal(), missed = false }
+	local pending = {
+		at = now,
+		seal = self:GetActiveSeal(),
+		missed = false,
+		inRange = true,
+		auraConfirmed = false,
+	}
 	self.pendingSwing = pending
 	C_Timer.After(MISS_WINDOW, function()
 		self:ConfirmSwing(pending)
 	end)
+end
+
+-- Unsealed Wrath echo updates trigger UNIT_AURA on the player within ~0.02s of
+-- a landed swing; use that as a positive hit confirmation when groupmates hit
+-- the same target. Never read raw aura tables here (taint-safe in combat).
+function CombatTracker:OnPlayerAura()
+	if not InCombatLockdown() then return end
+	local pending = self.pendingSwing
+	if not pending or pending.auraConfirmed or not pending.seal then return end
+
+	local engine = ns:GetModule("WeaponEngine")
+	local db = ns.db or {}
+	local hasUnsealedWrath = (engine and engine.hasUnsealedWrath == true) or (db.twistWithoutTalent == true)
+	if not hasUnsealedWrath then return end
+
+	local now = GetTime()
+	if self.lastPlayerCastAt and (now - self.lastPlayerCastAt) <= 0.04 then
+		return
+	end
+	if (now - pending.at) <= AURA_CONFIRM_WINDOW then
+		pending.auraConfirmed = true
+		pending.missed = false
+	end
 end
 
 -- Target-side combat result. Only misses matter here: a landed hit is the
@@ -543,7 +586,10 @@ end
 function CombatTracker:OnUnitCombat(unit, action)
 	if unit ~= "target" or ns.IsSecret(action) or type(action) ~= "string" or not MISS_EVENTS[action] then return end
 	local pending = self.pendingSwing
-	if pending and not pending.missed and (GetTime() - pending.at) <= MISS_WINDOW then
+	if not pending or pending.missed or pending.auraConfirmed then return end
+	local inGroup = SafeBool(IsInGroup) == true
+	local window = inGroup and GROUP_MISS_WINDOW or MISS_WINDOW
+	if (GetTime() - pending.at) <= window then
 		pending.missed = true
 	end
 end
@@ -558,7 +604,7 @@ function CombatTracker:ConfirmSwing(pending)
 	end
 
 	if not pending.missed then
-		self:CountEcho(pending.seal)
+		self:CountEcho(pending.seal, pending.inRange)
 	end
 
 	local diag = ns:GetModule("Diag")
@@ -935,6 +981,79 @@ function CombatTracker:OnGroupSpellCast(casterUnit, spellID)
 	end
 end
 
+local function GetLocalizedEchoPrefix()
+	local echoName = ns.GetSpellNameByID and ns.GetSpellNameByID(ECHO_COMMAND_ID)
+	if (type(echoName) ~= "string" or echoName == "") and C_Spell and C_Spell.GetSpellInfo then
+		local ok, info = pcall(C_Spell.GetSpellInfo, ECHO_COMMAND_ID)
+		if ok and type(info) == "table" and type(info.name) == "string" and not ns.IsSecret(info.name) then
+			echoName = info.name
+		end
+	end
+	local sealCmd = ns.SPELLS and ns.SPELLS.SEAL_COMMAND
+	if type(echoName) ~= "string" or echoName == "" or ns.IsSecret(echoName)
+		or type(sealCmd) ~= "string" or sealCmd == "" or ns.IsSecret(sealCmd) then
+		return nil
+	end
+	local s = 0
+	while s < #echoName and s < #sealCmd and echoName:byte(#echoName - s) == sealCmd:byte(#sealCmd - s) do
+		s = s + 1
+	end
+	if s > 0 and #echoName > s then
+		return echoName:sub(1, #echoName - s)
+	end
+	return nil
+end
+
+local function IsEchoAuraName(name)
+	if type(name) ~= "string" or ns.IsSecret(name) or name == "" then return false end
+	if name:find("^Echo of ") then return true end
+	local prefix = GetLocalizedEchoPrefix()
+	return prefix ~= nil and #name > #prefix and name:sub(1, #prefix) == prefix
+end
+
+local function IsEchoAura(aura, name)
+	local spellId = nil
+	if type(aura) == "table" then
+		local okId, sid = pcall(function() return aura.spellId end)
+		if okId and ns.IsReadable(sid) and type(sid) == "number" then
+			spellId = sid
+		end
+	end
+	if spellId and ECHO_AURA_IDS[spellId] then
+		return true, spellId
+	end
+	if IsEchoAuraName(name) then
+		if spellId and spellId > 0 then
+			ECHO_AURA_IDS[spellId] = true
+		end
+		return true, spellId
+	end
+	return false, nil
+end
+
+local function ResolveSealFromEchoAura(spellId, name)
+	if spellId == ECHO_COMMAND_ID then
+		return ns.SPELLS and ns.SPELLS.SEAL_COMMAND or nil
+	end
+	if type(name) ~= "string" or ns.IsSecret(name) then return nil end
+	local suffix
+	if name:find("^Echo of ") then
+		suffix = name:sub(9)
+	else
+		local prefix = GetLocalizedEchoPrefix()
+		if prefix and #name > #prefix and name:sub(1, #prefix) == prefix then
+			suffix = name:sub(#prefix + 1)
+		end
+	end
+	if not suffix or suffix == "" then return nil end
+	for sealName in pairs(ns.SEAL_NAMES or {}) do
+		if type(sealName) == "string" and #sealName >= #suffix and sealName:sub(-#suffix) == suffix then
+			return sealName
+		end
+	end
+	return nil
+end
+
 function CombatTracker:RefreshSeal()
 	if InCombatLockdown() then
 		-- Auras are unreadable while tainted in combat; preserve cast-tracked state.
@@ -950,6 +1069,10 @@ function CombatTracker:RefreshSeal()
 	local sawNamedReadable = false
 	local sawSecret = false
 	local foundSeal = false
+	local foundEcho = false
+	local foundEchoStacks = 0
+	local foundEchoExpiry = nil
+	local foundEchoSeal = nil
 	local scanComplete = false
 	local foundOwnAura = false
 	local foundOwnAuraName = nil
@@ -969,6 +1092,18 @@ function CombatTracker:RefreshSeal()
 		local fromPlayer, sourceUnknown = IsAuraFromPlayer(aura)
 		local okE, expiry = pcall(function() return aura.expirationTime end)
 		local validExpiry = (okE and ns.IsReadable(expiry) and type(expiry) == "number" and expiry > 0) and expiry or nil
+		local isEcho, echoSpellId = IsEchoAura(aura, name)
+		if isEcho then
+			local okA, apps = pcall(function() return aura.applications end)
+			local validApps = (okA and ns.IsReadable(apps) and type(apps) == "number") and apps or 0
+			if echoSpellId ~= ECHO_TALENT_ID or validApps > 0 then
+				foundEcho = true
+				foundEchoStacks = validApps > 0 and validApps or 1
+				foundEchoExpiry = validExpiry
+				foundEchoSeal = ResolveSealFromEchoAura(echoSpellId, name)
+			end
+			return true
+		end
 		if name == ns.SPELLS.RIGHTEOUS_FURY then
 			foundRighteousFury = true
 		elseif self:IsStatBlessingName(name) then
@@ -1090,6 +1225,23 @@ function CombatTracker:RefreshSeal()
 			self.sealExpiresAt = nil
 			self.sealDuration = nil
 		end
+		if foundEcho then
+			self.auraReadable = true
+			self.echoes = math.min(math.max(foundEchoStacks, 1), MAX_ECHOES)
+			if foundEchoExpiry and foundEchoExpiry > GetTime() then
+				self.lastEchoAt = foundEchoExpiry - ECHO_DURATION
+			elseif not self.lastEchoAt then
+				self.lastEchoAt = GetTime()
+			end
+			if foundEchoSeal then
+				self.lastSealAtSwing = foundEchoSeal
+			end
+		elseif not self.pendingSwing and self.echoes and self.echoes > 0 then
+			self.echoes = 0
+			self.lastEchoAt = nil
+			self.lastSealAtSwing = nil
+			self.swingsWithSeal = 0
+		end
 	else
 		self.aurasSecret = globalSecret or (sawSecret and not sawReadable)
 		self.auraScanValid = false
@@ -1193,6 +1345,7 @@ end
 function CombatTracker:OnSpellCast(spellID)
 	local name = ns.GetSpellNameByID(spellID)
 	if not name or not ns.IsPlayerSpellCast(spellID, name) then return end
+	self.lastPlayerCastAt = GetTime()
 	self.notFacingUntil = nil
 	self.outOfRangeUntil = nil
 
@@ -2297,24 +2450,54 @@ function CombatTracker:ReadAuraEchoes()
 		return nil
 	end
 
-	if not C_UnitAuras or not C_UnitAuras.GetPlayerAuraBySpellID then return nil end
+	if not C_UnitAuras then return nil end
 
-	local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, ECHO_AURA_ID)
-	if not ok or not aura then
-		self.auraReadable = false
-		return nil
+	if C_UnitAuras.GetPlayerAuraBySpellID then
+		for spellId in pairs(ECHO_AURA_IDS) do
+			local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, spellId)
+			if ok and type(aura) == "table" and not ns.IsSecret(aura) then
+				local okS, stacks = pcall(function() return aura.applications end)
+				if okS and ns.IsReadable(stacks) and type(stacks) == "number" then
+					if spellId ~= ECHO_TALENT_ID and stacks <= 0 then
+						stacks = 1
+					end
+					if stacks >= 0 then
+						self.auraReadable = true
+						if stacks > MAX_ECHOES then stacks = MAX_ECHOES end
+						return stacks
+					end
+				end
+			end
+		end
 	end
 
-	local stacks = aura.applications
-	if not ns.IsReadable(stacks) then
-		self.auraReadable = false
-		return nil
+	if C_UnitAuras.GetAuraDataByIndex then
+		for i = 1, 40 do
+			local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
+			if not ok then break end
+			if not aura then break end
+			if not ns.IsSecret(aura) then
+				local name = ExtractAuraName(aura)
+				local isEcho, echoSpellId = IsEchoAura(aura, name)
+				if isEcho then
+					local okS, stacks = pcall(function() return aura.applications end)
+					if okS and ns.IsReadable(stacks) and type(stacks) == "number" then
+						if echoSpellId ~= ECHO_TALENT_ID and stacks <= 0 then
+							stacks = 1
+						end
+						if stacks >= 0 then
+							self.auraReadable = true
+							if stacks > MAX_ECHOES then stacks = MAX_ECHOES end
+							return stacks
+						end
+					end
+				end
+			end
+		end
 	end
 
-	self.auraReadable = true
-	if stacks < 0 then stacks = 0 end
-	if stacks > MAX_ECHOES then stacks = MAX_ECHOES end
-	return stacks
+	self.auraReadable = false
+	return nil
 end
 
 -------------------------------------------------------------------------------
@@ -2357,10 +2540,10 @@ function CombatTracker:RefreshCdm()
 			for _, cooldownID in ipairs(list) do
 				local okInfo, info = pcall(C_CooldownViewer.GetCooldownViewerCooldownInfo, cooldownID)
 				if okInfo and type(info) == "table" then
-					local match = info.spellID == ECHO_AURA_ID
+					local match = info.spellID and ECHO_AURA_IDS[info.spellID] == true
 					if not match and type(info.linkedSpellIDs) == "table" then
 						for _, linked in ipairs(info.linkedSpellIDs) do
-							if linked == ECHO_AURA_ID then
+							if ECHO_AURA_IDS[linked] then
 								match = true
 								break
 							end
@@ -2511,7 +2694,7 @@ function CombatTracker:IsInSwingRange()
 	return self.targetInRange
 end
 
-function CombatTracker:CountEcho(sealOverride)
+function CombatTracker:CountEcho(sealOverride, inRangeOverride)
 	local engine = ns:GetModule("WeaponEngine")
 	local db = ns.db or {}
 	local hasUnsealedWrath = (engine and engine.hasUnsealedWrath == true) or (db.twistWithoutTalent == true)
@@ -2546,7 +2729,8 @@ function CombatTracker:CountEcho(sealOverride)
 		return
 	end
 
-	if not self:IsInSwingRange() then return end
+	local inRange = (inRangeOverride ~= nil) and inRangeOverride or self:IsInSwingRange()
+	if not inRange then return end
 	if self.echoes >= MAX_ECHOES then return end
 
 	self.echoes = self.echoes + 1
