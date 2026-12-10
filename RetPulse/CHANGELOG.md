@@ -2,6 +2,14 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.7.1] - 2026-12-10
+
+### Changed
+- **12/8/31 Talent Advisor presets** (`Talents.lua`, `Config.lua`, `SetupWizard.lua`): updated the DPS and Leveling presets to 31 Retribution / 12 Holy / 8 Protection (`Divine Intellect` + `Precision`), removing nerfed `Vindication` and adding verified WoW: Forever 16001 talent IDs.
+
+### Fixed
+- **Off-build Retribution filler & capstone handling** (`Talents.lua`): off-build Retribution points (such as `Vindication` or `Eye for an Eye`) now satisfy the 1-point Retribution filler instead of stranding `RP NEXT` on `Benediction`/`Deflection`, prioritize `Unsealed Wrath` at 30+ Retribution points, and advance into Holy (`Divine Strength`) once 31 Retribution points with `Unsealed Wrath` are spent.
+
 ## [2.7.0] - 2026-12-08
 
 ### Added
