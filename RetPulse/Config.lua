@@ -171,6 +171,60 @@ function Config:OnInitialize()
 			end)
 		end
 
+		AddSection(layout, "Echo Detonation Effect")
+
+		local function PreviewDetonate()
+			local fx = ns:GetModule("FX")
+			if fx then
+				if fx.ApplyDetonatePosition then fx:ApplyDetonatePosition() end
+				if fx.PlayEchoDetonate then
+					fx:PlayEchoDetonate(3, ns.SPELLS.SEAL_COMMAND, ns.SPELLS.SEAL_RIGHT, true)
+				end
+			end
+		end
+
+		self:AddCheckbox(category, "RetPulse_EchoDetonateFx", "echoDetonateFx",
+			"Enable Echo detonation effect", "Show an on-screen effect when Unsealed Wrath echoes are consumed by a seal twist.", function()
+				if ns.db.echoDetonateFx then
+					PreviewDetonate()
+				end
+			end)
+
+		if Settings.CreateDropdown and Settings.CreateControlTextContainer then
+			local detonateStyleSetting = Settings.RegisterAddOnSetting(category, "RetPulse_EchoDetonateStyle", "echoDetonateStyle", ns.db,
+				Settings.VarType.String, "Effect style", "radiant")
+			self.settings["echoDetonateStyle"] = detonateStyleSetting
+			Settings.CreateDropdown(category, detonateStyleSetting, function()
+				local container = Settings.CreateControlTextContainer()
+				container:Add("radiant", "Radiant Burst (Rings + Sparks + Label)", "Full holy rings, glow, radial sparks, seal icon, and ECHO text.")
+				container:Add("shockwave", "Holy Shockwave (Clean Rings + Label)", "Crisp expanding double rings with seal icon and ECHO text.")
+				container:Add("sparks", "Starburst Sparks (Sparks + Label)", "Bursting holy sparks and soft glow with seal icon and ECHO text.")
+				container:Add("banner", "Minimal Crest (Label + Icon)", "Subtle glow behind the seal icon and ECHO x3 banner.")
+				container:Add("flash", "Pure Holy Burst (No Text)", "Radiant rings, glow, and sparks with no floating text or icon.")
+				return container:GetData()
+			end, "Choose the visual style for the Echo detonation effect.")
+			detonateStyleSetting:SetValueChangedCallback(function()
+				PreviewDetonate()
+			end)
+		end
+
+		self:AddSlider(category, "RetPulse_EchoDetonateIntensity", "echoDetonateIntensity",
+			"Effect intensity", 0.3, 1.8, 0.1,
+			"Adjust brightness, size, and spark count of the Echo detonation effect.", PreviewDetonate)
+
+		self:AddSlider(category, "RetPulse_EchoDetonateX", "echoDetonateX",
+			"Horizontal position (X)", -400, 400, 10,
+			"Horizontal offset in pixels from the center of the screen.", PreviewDetonate)
+
+		self:AddSlider(category, "RetPulse_EchoDetonateY", "echoDetonateY",
+			"Vertical position (Y)", -350, 350, 10,
+			"Vertical offset in pixels from the center of the screen.", PreviewDetonate)
+
+		if ns.PulseUI and ns.PulseUI.AddActionButton then
+			ns.PulseUI.AddActionButton(layout, "Echo Effect Preview", "Preview Effect", PreviewDetonate,
+				"Trigger a live preview of the Echo detonation effect above Settings (same as '/rp detonate test').")
+		end
+
 		if ns.PulseUI and ns.PulseUI.AddActionButton then
 			ns.PulseUI.AddActionButton(layout, "Setup Wizard", "Run Setup Wizard", function()
 				if SettingsPanel and SettingsPanel.IsShown and SettingsPanel:IsShown() and SettingsPanel.Hide then

@@ -468,6 +468,11 @@ local DEFAULTS = {
 	logEnabled = false,          -- opt-in combat log (/rp log)
 	forceUnsealedWrath = false,  -- manual override when the passive stays invisible
 	effects = true,             -- holy aura, sparks and burst around the icon
+	echoDetonateFx = true,      -- radiant on-screen burst when Unsealed Wrath echoes are consumed
+	echoDetonateStyle = "radiant", -- "radiant" | "shockwave" | "sparks" | "banner" | "flash"
+	echoDetonateIntensity = 1.0,   -- visual strength & size multiplier (0.3 - 1.8)
+	echoDetonateX = 0,             -- horizontal offset from screen center (-400 to 400)
+	echoDetonateY = 150,           -- vertical offset from screen center (-350 to 350)
 	portraitRings = true,       -- class-colored rings around player & player-target portraits
 	portraitRingGlow = true,    -- subtle class-colored glow around portrait rings
 	tooltipClassBorder = true,  -- class-colored mouseover tooltip border on players
@@ -828,6 +833,54 @@ function ns:HandleSlash(msg)
 		ns:NotifySetting("sound", ns.db.sound)
 		ns:Print("SWAP NOW sound:", ns.db.sound and "on" or "off")
 		return
+	elseif cmd == "detonate" then
+		local sub, arg = (rest or ""):match("^(%S*)%s*(.-)$")
+		sub = (sub or ""):lower()
+		arg = (arg or ""):lower()
+		local fx = ns:GetModule("FX")
+		if sub == "test" or sub == "preview" then
+			if fx and fx.PlayEchoDetonate then
+				fx:PlayEchoDetonate(3, ns.SPELLS.SEAL_COMMAND, ns.SPELLS.SEAL_RIGHT, true)
+			end
+			ns:Print("previewing Echo detonation effect (3x)")
+		elseif sub == "reset" then
+			ns.db.echoDetonateStyle = "radiant"
+			ns.db.echoDetonateIntensity = 1.0
+			ns.db.echoDetonateX = 0
+			ns.db.echoDetonateY = 150
+			ns:NotifySetting("echoDetonateStyle", ns.db.echoDetonateStyle)
+			ns:NotifySetting("echoDetonateIntensity", ns.db.echoDetonateIntensity)
+			ns:NotifySetting("echoDetonateX", ns.db.echoDetonateX)
+			ns:NotifySetting("echoDetonateY", ns.db.echoDetonateY)
+			if fx and fx.ApplyDetonatePosition then fx:ApplyDetonatePosition() end
+			if fx and fx.PlayEchoDetonate then
+				fx:PlayEchoDetonate(3, ns.SPELLS.SEAL_COMMAND, ns.SPELLS.SEAL_RIGHT, true)
+			end
+			ns:Print("Echo detonation settings reset to default.")
+		elseif sub == "style" then
+			local styles = fx and fx.DETONATE_STYLES
+			if arg ~= "" and styles and styles[arg] then
+				ns.db.echoDetonateStyle = arg
+				ns:NotifySetting("echoDetonateStyle", arg)
+				if fx and fx.PlayEchoDetonate then
+					fx:PlayEchoDetonate(3, ns.SPELLS.SEAL_COMMAND, ns.SPELLS.SEAL_RIGHT, true)
+				end
+				ns:Print("Echo detonation style:", arg)
+			else
+				ns:Print("usage: /rp detonate style radiant | shockwave | sparks | banner | flash")
+			end
+		else
+			if sub == "on" then
+				ns.db.echoDetonateFx = true
+			elseif sub == "off" then
+				ns.db.echoDetonateFx = false
+			else
+				ns.db.echoDetonateFx = not (ns.db.echoDetonateFx ~= false)
+			end
+			ns:NotifySetting("echoDetonateFx", ns.db.echoDetonateFx)
+			ns:Print("Echo detonation screen effect:", ns.db.echoDetonateFx and "on" or "off")
+		end
+		return
 	elseif cmd == "scale" then
 		local value = ns.ClampScale(tonumber(rest))
 		if not value then
@@ -852,7 +905,7 @@ function ns:HandleSlash(msg)
 		return
 	end
 
-	ns:Print("commands: config | setup | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | rings | wheel | sound | scale | reset | debug | buffdebug")
+	ns:Print("commands: config | setup | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | detonate | rings | wheel | sound | scale | reset | debug | buffdebug")
 end
 
 SLASH_RETPULSE1 = "/retpulse"

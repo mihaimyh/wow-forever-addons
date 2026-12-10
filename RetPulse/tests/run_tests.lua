@@ -7482,6 +7482,379 @@ Test("125. Unsealed Wrath: expired echoes on secondary return to primary, IMMUNE
 	AssertEq(tracker:GetEchoes(), 3, "UNIT_AURA player in combat syncs live CDM stack count (3) immediately")
 end)
 
+Test("126. FX: optional Echo detonation screen burst plays on seal twist consumption, fades cleanly, and respects toggle + /rp detonate test", function()
+	local c = CreateEnv({
+		playerLevel = 40,
+		weaponSpeed = 3.3,
+		knownSpells = {
+			["Unsealed Wrath"] = 1310735,
+			["Seal of Command"] = 20375,
+			["Seal of Righteousness"] = 20288,
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+		},
+		usableSpells = {
+			["Seal of Command"] = true,
+			["Seal of Righteousness"] = true,
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+		},
+	})
+	local fx = c.ns:GetModule("FX")
+	local tracker = c.ns:GetModule("CombatTracker")
+
+	-- 1. Enabled by default
+	AssertEq(c.ns.db.echoDetonateFx, true, "echoDetonateFx defaults to true")
+	AssertEq(fx:IsDetonateEnabled(), true, "IsDetonateEnabled returns true by default")
+
+	-- 2. Build 3 echoes under Seal of Command, twist to Seal of Righteousness, land swing -> ECHO x3 burst
+	c.SetCombat(true)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc1", 20375)
+	c.Advance(1.6)
+	for _ = 1, 3 do
+		c.Fire("PLAYER_SWING", 3.3, 0)
+		c.Advance(3.3)
+	end
+	AssertEq(tracker:GetEchoes(), 3, "3 echoes built under Seal of Command")
+	Assert(not fx.detonateActive, "Detonation effect must not fire while building stacks")
+
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sr1", 20288) -- swap to Seal of Righteousness
+	c.Advance(1.6)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.30) -- ConfirmSwing lands -> consumes 3 echoes of Seal of Command
+	AssertEq(fx.detonateActive, true, "Landing swing on new seal triggers detonation effect")
+	AssertEq(fx.detonateFrame:IsShown(), true, "Detonation frame is shown")
+	AssertEq(fx.detonateStacks, 3, "Detonation captures 3 consumed stacks")
+	AssertEq(fx.detonateFull, true, "3 stacks on slow weapon marks full-stack detonation")
+	AssertEq(fx.detonateLabel:GetText(), "ECHO x3", "Detonation label shows ECHO x3")
+	AssertEq(fx.detonateConsumedSeal, "Seal of Command", "Detonation records consumed Seal of Command")
+
+	-- 3. Fades out cleanly after 0.9s (> DETONATE_LIFE 0.85s)
+	c.Advance(0.90)
+	fx:StepDetonate(0.90)
+	AssertEq(fx.detonateActive, false, "Detonation finishes after 0.9s")
+	AssertEq(fx.detonateFrame:IsShown(), false, "Detonation frame hides after animation completes")
+
+	-- 4. Return swing under Seal of Command consumes 1 echo of Seal of Righteousness -> compact ECHO x1
+	c.Advance(1.6)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc2", 20375)
+	c.Advance(1.6)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.30)
+	AssertEq(fx.detonateActive, true, "Return detonation triggers compact effect")
+	AssertEq(fx.detonateStacks, 1, "Return detonation captures 1 stack")
+	AssertEq(fx.detonateFull, false, "1 stack is not full-stack intensity")
+	AssertEq(fx.detonateLabel:GetText(), "ECHO x1", "Detonation label shows ECHO x1")
+
+	c.Advance(0.90)
+	fx:StepDetonate(0.90)
+	AssertEq(fx.detonateActive, false, "Second detonation completes cleanly")
+
+	-- 5. Missed swing (DODGE) on secondary seal must NOT trigger detonation
+	c.Advance(2.0)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sr2", 20288)
+	c.Advance(1.6)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.10)
+	c.Fire("UNIT_COMBAT", "target", "DODGE")
+	c.Advance(0.25)
+	AssertEq(fx.detonateActive, false, "Dodged swing must not trigger detonation effect")
+
+	-- Expired echoes (>15s) on secondary seal must NOT trigger detonation even when swing lands
+	c.Advance(16.0)
+	AssertEq(tracker:GetEchoes(), 0, "Echoes expired after 16s")
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.30)
+	AssertEq(fx.detonateActive, false, "Expired echoes must not trigger detonation effect")
+
+	-- 6. Toggle off via /rp detonate suppresses combat detonation, while /rp detonate test still previews
+	c.ns:HandleSlash("detonate")
+	AssertEq(c.ns.db.echoDetonateFx, false, "/rp detonate toggles echoDetonateFx off")
+	c.Advance(2.0)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc3", 20375)
+	c.Advance(1.6)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.30)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sr3", 20288)
+	c.Advance(1.6)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.30)
+	AssertEq(fx.detonateActive, false, "Combat detonation suppressed when echoDetonateFx is false")
+
+	c.ns:HandleSlash("detonate test")
+	AssertEq(fx.detonateActive, true, "/rp detonate test previews even when combat setting is off")
+	AssertEq(fx.detonateLabel:GetText(), "ECHO x3", "/rp detonate test previews ECHO x3")
+end)
+
+Test("127. FX: Echo detonation position (X/Y), intensity scaling/clamping, all 5 styles, preview strata, and slash commands", function()
+	local c = CreateEnv({})
+	local fx = c.ns:GetModule("FX")
+
+	-- 1. Defaults
+	AssertEq(c.ns.db.echoDetonateStyle, "radiant", "Default style is radiant")
+	AssertEq(c.ns.db.echoDetonateIntensity, 1.0, "Default intensity is 1.0")
+	AssertEq(c.ns.db.echoDetonateX, 0, "Default X offset is 0")
+	AssertEq(c.ns.db.echoDetonateY, 150, "Default Y offset is 150")
+
+	-- 2. Position X/Y anchoring
+	c.ns.db.echoDetonateX = -120
+	c.ns.db.echoDetonateY = 220
+	fx:PlayEchoDetonate(3, "Seal of Command", "Seal of Righteousness", true)
+	local pt, relTo, relPt, xOff, yOff = fx.detonateFrame:GetPoint(1)
+	AssertEq(pt, "CENTER", "Detonate frame anchor point")
+	AssertEq(relTo, c.env.UIParent, "Detonate frame anchored to UIParent")
+	AssertEq(relPt, "CENTER", "Detonate frame relative point")
+	AssertEq(xOff, -120, "Detonate frame X offset matches echoDetonateX")
+	AssertEq(yOff, 220, "Detonate frame Y offset matches echoDetonateY")
+	AssertEq(fx.detonateFrame:GetFrameStrata(), "TOOLTIP", "Preview mode places detonation frame on TOOLTIP strata above SettingsPanel")
+
+	-- Combat trigger uses MEDIUM strata
+	fx:PlayEchoDetonate(3, "Seal of Command", "Seal of Righteousness", false)
+	AssertEq(fx.detonateFrame:GetFrameStrata(), "MEDIUM", "Combat trigger uses MEDIUM strata")
+
+	-- 3. Intensity scaling & clamping
+	c.ns.db.echoDetonateIntensity = 0.4
+	fx:PlayEchoDetonate(3, "Seal of Command", "Seal of Righteousness", true)
+	c.Advance(0.35)
+	fx:StepDetonate(0.35)
+	local smallRingW = fx.detonateRing1:GetWidth()
+	local smallGlowW = fx.detonateGlow:GetWidth()
+
+	c.ns.db.echoDetonateIntensity = 1.6
+	fx:PlayEchoDetonate(3, "Seal of Command", "Seal of Righteousness", true)
+	c.Advance(0.35)
+	fx:StepDetonate(0.35)
+	local bigRingW = fx.detonateRing1:GetWidth()
+	local bigGlowW = fx.detonateGlow:GetWidth()
+	Assert(bigRingW > smallRingW, "Higher intensity (1.6) must produce larger ring than 0.4")
+	Assert(bigGlowW > smallGlowW, "Higher intensity (1.6) must produce larger glow than 0.4")
+
+	c.ns.db.echoDetonateIntensity = 5.0
+	AssertEq(fx:GetDetonateConfig().intensity, 1.8, "Intensity clamps upper bound to 1.8")
+	c.ns.db.echoDetonateIntensity = -2.0
+	AssertEq(fx:GetDetonateConfig().intensity, 0.3, "Intensity clamps lower bound to 0.3")
+	c.ns.db.echoDetonateIntensity = 1.0
+
+	-- 4. All 5 effect styles toggle the exact layers
+	local function activeSparkCount()
+		local n = 0
+		for _, s in ipairs(fx.detonateSparks or {}) do
+			if s.active and s.tex:IsShown() then n = n + 1 end
+		end
+		return n
+	end
+
+	c.ns.db.echoDetonateStyle = "shockwave"
+	fx:PlayEchoDetonate(3, "Seal of Command", "Seal of Righteousness", true)
+	AssertEq(fx.detonateRing1:IsShown(), true, "shockwave shows ring")
+	AssertEq(fx.detonateGlow:IsShown(), false, "shockwave hides glow")
+	AssertEq(activeSparkCount(), 0, "shockwave has 0 active sparks")
+	AssertEq(fx.detonateCrest:IsShown(), true, "shockwave shows crest")
+
+	c.ns.db.echoDetonateStyle = "sparks"
+	fx:PlayEchoDetonate(3, "Seal of Command", "Seal of Righteousness", true)
+	AssertEq(fx.detonateRing1:IsShown(), false, "sparks hides ring")
+	AssertEq(fx.detonateGlow:IsShown(), true, "sparks shows glow")
+	Assert(activeSparkCount() > 0, "sparks has active sparks")
+	AssertEq(fx.detonateCrest:IsShown(), true, "sparks shows crest")
+
+	c.ns.db.echoDetonateStyle = "banner"
+	fx:PlayEchoDetonate(3, "Seal of Command", "Seal of Righteousness", true)
+	AssertEq(fx.detonateRing1:IsShown(), false, "banner hides ring")
+	AssertEq(fx.detonateGlow:IsShown(), true, "banner shows subtle glow")
+	AssertEq(activeSparkCount(), 0, "banner has 0 active sparks")
+	AssertEq(fx.detonateCrest:IsShown(), true, "banner shows crest")
+
+	c.ns.db.echoDetonateStyle = "flash"
+	fx:PlayEchoDetonate(3, "Seal of Command", "Seal of Righteousness", true)
+	AssertEq(fx.detonateRing1:IsShown(), true, "flash shows ring")
+	AssertEq(fx.detonateGlow:IsShown(), true, "flash shows glow")
+	Assert(activeSparkCount() > 0, "flash has active sparks")
+	AssertEq(fx.detonateCrest:IsShown(), false, "flash hides text/icon crest")
+
+	-- 5. Slash commands /rp detonate style & /rp detonate reset
+	c.ns:HandleSlash("detonate style banner")
+	AssertEq(c.ns.db.echoDetonateStyle, "banner", "/rp detonate style banner sets echoDetonateStyle")
+	c.ns.db.echoDetonateX = 200
+	c.ns.db.echoDetonateY = -100
+	c.ns.db.echoDetonateIntensity = 1.5
+	c.ns:HandleSlash("detonate reset")
+	AssertEq(c.ns.db.echoDetonateStyle, "radiant", "/rp detonate reset restores radiant style")
+	AssertEq(c.ns.db.echoDetonateIntensity, 1.0, "/rp detonate reset restores 1.0 intensity")
+	AssertEq(c.ns.db.echoDetonateX, 0, "/rp detonate reset restores X=0")
+	AssertEq(c.ns.db.echoDetonateY, 150, "/rp detonate reset restores Y=150")
+end)
+
+Test("128. PriorityQueue does not ping-pong back to secondary seal when stored echoes belong to secondary seal", function()
+	local c = CreateEnv({
+		playerLevel = 40,
+		weaponSpeed = 3.3,
+		knownSpells = {
+			["Unsealed Wrath"] = 1310735,
+			["Seal of Command"] = 20375,
+			["Seal of Righteousness"] = 20288,
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+		},
+		usableSpells = {
+			["Seal of Command"] = true,
+			["Seal of Righteousness"] = true,
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+		},
+	})
+	local tracker = c.ns:GetModule("CombatTracker")
+	local pq = c.ns:GetModule("PriorityQueue")
+	local fx = c.ns:GetModule("FX")
+
+	c.SetCombat(true)
+
+	-- 1. Build 3 echoes under the secondary seal (Seal of Righteousness)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sr1", 20288)
+	c.Advance(1.6)
+	for _ = 1, 3 do
+		c.Fire("PLAYER_SWING", 3.3, 0)
+		c.Advance(3.3)
+	end
+	AssertEq(tracker:GetEchoes(), 3, "3 echoes built under Seal of Righteousness")
+	AssertEq(tracker:GetEchoSeal(), "Seal of Righteousness", "GetEchoSeal reports Seal of Righteousness")
+
+	-- 2. Swap back to primary (Seal of Command) to detonate those 3 Righteousness echoes
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc1", 20375)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j1", 20271)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs1", 678)
+	c.Advance(1.6)
+
+	local cur = pq:Evaluate()
+	Assert(cur ~= "Seal of Righteousness", "Must NOT ping-pong back to Seal of Righteousness while holding Righteousness echoes, got: " .. tostring(cur))
+	AssertEq(pq:IsTwistReady(true), false, "IsTwistReady must be false while holding secondary echoes on primary seal")
+
+	-- 3. Land 1 swing under Seal of Command -> detonates 3 Righteousness echoes and leaves 1 Command echo
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.30)
+	AssertEq(fx.detonateActive, true, "Swinging under Seal of Command detonates the 3 Righteousness echoes")
+	AssertEq(fx.detonateStacks, 3, "Detonated 3 stacks")
+	AssertEq(fx.detonateConsumedSeal, "Seal of Righteousness", "Detonated Righteousness echoes")
+	AssertEq(tracker:GetEchoes(), 1, "Detonation swing leaves 1 Command echo")
+	AssertEq(tracker:GetEchoSeal(), "Seal of Command", "Echo seal is now Seal of Command")
+
+	-- 4. Build 2 more swings under Seal of Command -> 3 Command echoes -> NOW twist to Seal of Righteousness
+	for _ = 1, 2 do
+		c.Advance(3.0)
+		c.Fire("PLAYER_SWING", 3.3, 0)
+		c.Advance(0.30)
+	end
+	AssertEq(tracker:GetEchoes(), 3, "3 echoes built under Seal of Command")
+	AssertEq(tracker:GetEchoSeal(), "Seal of Command", "Echo seal is Seal of Command")
+	AssertEq(pq:Evaluate(), "Seal of Righteousness", "With 3 Command echoes on Command, twists cleanly to Seal of Righteousness")
+end)
+
+Test("129. Russian (ruRU) verified Echo spell IDs (1311701/1311703/1311704/1311705), boundary-safe prefix, FX, and anti-ping-pong", function()
+	local ruSpells = {}
+	for k, v in pairs(RU_SPELL_BY_ID) do ruSpells[k] = v end
+	ruSpells[1311701] = "Эхо ярости"
+	ruSpells[1311703] = "Эхо повиновения"
+	ruSpells[1311704] = "Эхо праведности"
+	ruSpells[1311705] = "Эхо справедливости"
+
+	local c = CreateEnv({
+		locale = "ruRU",
+		playerLevel = 40,
+		weaponSpeed = 3.3,
+		spellById = ruSpells,
+		knownSpells = {
+			["Освобожденный гнев"] = 1310735,
+			["Печать повиновения"] = 20375,
+			["Печать праведности"] = 20288,
+			["Печать ярости"] = 1311656,
+			["Печать справедливости"] = 20164,
+			["Правосудие"] = 20271,
+			["Удар воина Света"] = 678,
+		},
+		usableSpells = {
+			["Печать повиновения"] = true,
+			["Печать праведности"] = true,
+			["Печать ярости"] = true,
+			["Печать справедливости"] = true,
+			["Правосудие"] = true,
+			["Удар воина Света"] = true,
+		},
+	})
+	local tracker = c.ns:GetModule("CombatTracker")
+	local pq = c.ns:GetModule("PriorityQueue")
+	local fx = c.ns:GetModule("FX")
+
+	-- 1. All 4 verified Echo spell IDs sync stacks & resolve directly by ID to Russian seals
+	local oocAuras = {}
+	c.env.C_UnitAuras.GetAuraDataByIndex = function(unit, idx)
+		if unit == "player" then return oocAuras[idx] end
+		return nil
+	end
+	c.env.C_UnitAuras.GetPlayerAuraBySpellID = function(spellId)
+		for _, a in ipairs(oocAuras) do
+			if a.spellId == spellId then return a end
+		end
+		return nil
+	end
+
+	local cases = {
+		{ id = 1311701, name = "Эхо ярости",         stacks = 2, seal = "Печать ярости" },
+		{ id = 1311703, name = "Эхо повиновения",    stacks = 3, seal = "Печать повиновения" },
+		{ id = 1311704, name = "Эхо праведности",    stacks = 1, seal = "Печать праведности" },
+		{ id = 1311705, name = "Эхо справедливости", stacks = 2, seal = "Печать справедливости" },
+	}
+	for _, item in ipairs(cases) do
+		oocAuras = {
+			{ name = item.seal, spellId = 20918, expirationTime = c.env.GetTime() + 25, duration = 30, sourceUnit = "player" },
+			{ name = item.name, spellId = item.id, applications = item.stacks, expirationTime = c.env.GetTime() + 12, duration = 15, sourceUnit = "player" },
+		}
+		tracker:RefreshSeal()
+		AssertEq(tracker:GetEchoes(), item.stacks, "ruRU OOC RefreshSeal syncs stacks for Echo ID " .. tostring(item.id))
+		AssertEq(tracker:GetEchoSeal(), item.seal, "ruRU Echo ID " .. tostring(item.id) .. " resolves to " .. item.seal)
+		AssertEq(tracker:ReadAuraEchoes(), item.stacks, "ruRU ReadAuraEchoes reads Echo ID " .. tostring(item.id))
+	end
+
+	-- 2. Unrelated Russian aura without space boundary ("Эхолокация") is NOT treated as an Echo buff
+	oocAuras = {
+		{ name = "Печать повиновения", spellId = 20918, expirationTime = c.env.GetTime() + 25, duration = 30, sourceUnit = "player" },
+		{ name = "Эхолокация", spellId = 999999, applications = 3, expirationTime = c.env.GetTime() + 12, duration = 15, sourceUnit = "player" },
+	}
+	tracker:RefreshSeal()
+	AssertEq(tracker:GetEchoes(), 0, "Unrelated 'Эхолокация' without space boundary must not be misread as an Echo aura")
+
+	-- 3. Full Russian twist + FX detonation + anti-ping-pong
+	c.SetCombat(true)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc1", 20375) -- Печать повиновения
+	c.Advance(1.6)
+	for _ = 1, 3 do
+		c.Fire("PLAYER_SWING", 3.3, 0)
+		c.Advance(3.3)
+	end
+	AssertEq(tracker:GetEchoes(), 3, "ruRU built 3 echoes under Печать повиновения")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sr1", 20288) -- Печать праведности
+	c.Advance(1.6)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.30)
+	AssertEq(fx.detonateActive, true, "ruRU detonation triggers FX burst")
+	AssertEq(fx.detonateStacks, 3, "ruRU FX captures 3 stacks")
+	AssertEq(fx.detonateConsumedSeal, "Печать повиновения", "ruRU FX records consumed Печать повиновения")
+	AssertEq(fx.detonateSubLabel:GetText(), "повиновения", "ruRU FX shortens localized seal sublabel cleanly")
+
+	-- Build 3 echoes under Печать праведности, then swap back to Печать повиновения -> no ping-pong
+	for _ = 1, 2 do
+		c.Advance(3.0)
+		c.Fire("PLAYER_SWING", 3.3, 0)
+		c.Advance(0.30)
+	end
+	AssertEq(tracker:GetEchoes(), 3, "ruRU built 3 echoes under Печать праведности")
+	AssertEq(tracker:GetEchoSeal(), "Печать праведности", "ruRU GetEchoSeal is Печать праведности")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc2", 20375) -- Печать повиновения
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j1", 20271)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs1", 678)
+	c.Advance(1.6)
+	Assert(pq:Evaluate() ~= "Печать праведности", "ruRU must not ping-pong back to Печать праведности before detonating")
+end)
+
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	os.exit(1)

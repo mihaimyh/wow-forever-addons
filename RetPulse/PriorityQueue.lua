@@ -458,10 +458,12 @@ function PriorityQueue:Evaluate()
 	-- echo storage/detonation). Also returns cleanly from secondary -> primary
 	-- regardless of extra echoes gained via Windfury.
 	local hasPendingSwing = tracker and tracker.pendingSwing ~= nil
+	local echoSeal = tracker and tracker.GetEchoSeal and tracker:GetEchoSeal() or nil
+	local echoesMatchPrimary = (echoSeal == nil) or (echoSeal == primaryName)
 	local targetPrimaryStacks = primaryStacks or 3
 	local targetSecondarySwings = secondaryStacks or 1
 	local wantTwistToSecondary = (not pvpActive) and hasUnsealedWrath and (secondaryName ~= nil)
-		and (activeSeal == primaryName) and (echoes >= targetPrimaryStacks)
+		and (activeSeal == primaryName) and echoesMatchPrimary and (echoes >= targetPrimaryStacks)
 	local wantReturnToPrimary = (not pvpActive) and hasUnsealedWrath and (primaryName ~= nil) and (secondaryName ~= nil)
 		and (activeSeal == secondaryName)
 		and (swingsWithSeal >= targetSecondarySwings or (echoes == 0 and not hasPendingSwing))

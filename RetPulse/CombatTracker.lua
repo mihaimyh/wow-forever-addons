@@ -15,11 +15,23 @@ local CombatTracker = ns:NewModule("CombatTracker")
 local ECHO_DURATION = 15
 local MAX_ECHOES = 3
 local ECHO_TALENT_ID = 1310735
+local ECHO_FURY_ID = 1311701    -- verified live in WoW: Forever 16001 (Echo of Fury)
 local ECHO_COMMAND_ID = 1311703 -- verified live in WoW: Forever 16001 (Echo of Command)
+local ECHO_RIGHT_ID = 1311704   -- verified live in WoW: Forever 16001 (Echo of Righteousness)
+local ECHO_JUSTICE_ID = 1311705 -- verified live in WoW: Forever 16001 (Echo of Justice)
 local ECHO_AURA_ID = ECHO_TALENT_ID
 local ECHO_AURA_IDS = {
 	[ECHO_TALENT_ID] = true,
+	[ECHO_FURY_ID] = true,
 	[ECHO_COMMAND_ID] = true,
+	[ECHO_RIGHT_ID] = true,
+	[ECHO_JUSTICE_ID] = true,
+}
+local ECHO_SEAL_KEY_BY_ID = {
+	[ECHO_FURY_ID] = "SEAL_FURY",
+	[ECHO_COMMAND_ID] = "SEAL_COMMAND",
+	[ECHO_RIGHT_ID] = "SEAL_RIGHT",
+	[ECHO_JUSTICE_ID] = "SEAL_JUSTICE",
 }
 local SEAL_DURATION = 30
 local MISS_WINDOW = 0.25
@@ -1038,8 +1050,12 @@ local function GetLocalizedEchoPrefix()
 	while s < #echoName and s < #sealCmd and echoName:byte(#echoName - s) == sealCmd:byte(#sealCmd - s) do
 		s = s + 1
 	end
-	if s > 0 and #echoName > s then
-		return echoName:sub(1, #echoName - s)
+	if s >= 3 and #echoName > s then
+		local prefixLen = #echoName - s
+		if echoName:byte(prefixLen + 1) == 32 then
+			prefixLen = prefixLen + 1
+		end
+		return echoName:sub(1, prefixLen)
 	end
 	return nil
 end
@@ -1072,8 +1088,9 @@ local function IsEchoAura(aura, name)
 end
 
 local function ResolveSealFromEchoAura(spellId, name)
-	if spellId == ECHO_COMMAND_ID then
-		return ns.SPELLS and ns.SPELLS.SEAL_COMMAND or nil
+	local sealKey = spellId and ECHO_SEAL_KEY_BY_ID[spellId]
+	if sealKey and ns.SPELLS and ns.SPELLS[sealKey] then
+		return ns.SPELLS[sealKey]
 	end
 	if type(name) ~= "string" or ns.IsSecret(name) then return nil end
 	local suffix
@@ -2753,15 +2770,25 @@ function CombatTracker:CountEcho(sealOverride, inRangeOverride)
 		return
 	end
 
+	local prevEchoes = self:GetEchoes()
+	local prevSeal = self.lastSealAtSwing
+	local inRange = (inRangeOverride ~= nil) and inRangeOverride or self:IsInSwingRange()
+
 	-- A different seal than the one on the previous swing consumed every echo.
 	-- That swing is itself the first swing with the new seal (the detonation).
 	-- Only credit swingsWithSeal when this swing belongs to the currently active
 	-- seal; a late confirmation from the previous seal after a swap must never
 	-- count as the detonation swing of the newly cast seal.
-	if self.lastSealAtSwing ~= nil and self.lastSealAtSwing ~= seal then
+	if prevSeal ~= nil and prevSeal ~= seal then
 		self.echoes = 0
 		if seal == activeSeal then
 			self.swingsWithSeal = 1
+		end
+		if prevEchoes > 0 and inRange then
+			local fx = ns:GetModule("FX")
+			if fx and fx.PlayEchoDetonate then
+				fx:PlayEchoDetonate(prevEchoes, prevSeal, seal)
+			end
 		end
 	elseif seal == activeSeal then
 		self.swingsWithSeal = (self.swingsWithSeal or 0) + 1
@@ -2775,7 +2802,6 @@ function CombatTracker:CountEcho(sealOverride, inRangeOverride)
 		return
 	end
 
-	local inRange = (inRangeOverride ~= nil) and inRangeOverride or self:IsInSwingRange()
 	if not inRange then return end
 	if self.echoes >= MAX_ECHOES then return end
 
@@ -2791,6 +2817,13 @@ function CombatTracker:GetEchoes()
 		self.swingsWithSeal = 0
 	end
 	return self.echoes
+end
+
+function CombatTracker:GetEchoSeal()
+	if self:GetEchoes() <= 0 then
+		return nil
+	end
+	return self.lastSealAtSwing
 end
 
 function CombatTracker:GetMaxEchoes()
