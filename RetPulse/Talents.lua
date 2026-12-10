@@ -13,43 +13,46 @@ local DONE  = { 0.38, 0.85, 0.52 }
 local DARK  = { 0.04, 0.04, 0.06 }
 local DONE_TEXT = "RP |TInterface\\RaidFrame\\ReadyCheck-Ready:10:10|t"
 
--- Ordered 51-point builds (Retribution 31 -> Unsealed Wrath + Holy 20).
--- Both presets share everything after the first talent, which differs only in
--- the opening choice (Benediction for DPS, Deflection for leveling).
-local BUILD_CORE = {
-	"Improved Judgement", "Improved Judgement",
+-- Ordered 51-point 12/8/31 builds (Retribution 31 -> Unsealed Wrath, Holy 12,
+-- Protection 8 with Divine Intellect + Precision).
+-- Both presets share the core path, differing only in the opening 5 points
+-- (Benediction for DPS, Deflection for leveling) and the level-34 filler point.
+local BUILD_RET_EARLY = {
 	"Conviction", "Conviction", "Conviction",
-	"Pursuit of Justice", "Pursuit of Justice",
-	"Seal of Command",
 	"Sanctified Judgement", "Sanctified Judgement",
-	"Sacred Arbiter",
-	"Two-Handed Weapon Specialization", "Two-Handed Weapon Specialization", "Two-Handed Weapon Specialization",
+	"Seal of Command",
+	"Pursuit of Justice", "Pursuit of Justice",
 	"Sanctified Judgement",
+	"Improved Judgement",
+	"Two-Handed Weapon Specialization", "Two-Handed Weapon Specialization", "Two-Handed Weapon Specialization",
+	"Sacred Arbiter",
+	"Improved Judgement",
 	"Vengeance", "Vengeance", "Vengeance",
 	"Repentance",
-	"Vindication",
+}
+
+local BUILD_TAIL = {
 	"Champion of the Light", "Champion of the Light", "Champion of the Light", "Champion of the Light", "Champion of the Light",
 	"Unsealed Wrath",
 	"Divine Strength", "Divine Strength", "Divine Strength", "Divine Strength", "Divine Strength",
 	"Reverence", "Reverence",
-	"Improved Seals", "Improved Seals", "Improved Seals",
-	"Holy Conduit", "Holy Conduit",
-	"Improved Seals", "Improved Seals",
-	"Purifying Power", "Purifying Power",
-	"Divine Precision", "Divine Precision",
-	"Vindication", "Vindication",
+	"Improved Seals", "Improved Seals", "Improved Seals", "Improved Seals", "Improved Seals",
+	"Divine Intellect", "Divine Intellect", "Divine Intellect", "Divine Intellect", "Divine Intellect",
+	"Precision", "Precision", "Precision",
 }
 
-local function MakeBuild(label, opener)
+local function MakeBuild(label, opener, filler)
 	local order = {}
 	for _ = 1, 5 do order[#order + 1] = opener end
-	for _, name in ipairs(BUILD_CORE) do order[#order + 1] = name end
-	return { label = label, order = order }
+	for _, name in ipairs(BUILD_RET_EARLY) do order[#order + 1] = name end
+	order[#order + 1] = filler
+	for _, name in ipairs(BUILD_TAIL) do order[#order + 1] = name end
+	return { label = label, opener = opener, filler = filler, order = order }
 end
 
 local BUILDS = {
-	dps = MakeBuild("Unsealed Wrath (DPS)", "Benediction"),
-	leveling = MakeBuild("Retribution (Leveling)", "Deflection"),
+	dps = MakeBuild("Unsealed Wrath (DPS)", "Benediction", "Deflection"),
+	leveling = MakeBuild("Retribution (Leveling)", "Deflection", "Benediction"),
 }
 
 -- Verified WoW: Forever 16001 talent IDs (spellID, definitionID, nodeID) so
@@ -67,7 +70,9 @@ local TALENT_IDS = {
 	["Vengeance"]                        = { spellID = 20049,   defID = 135223, nodeID = 105693 },
 	["Repentance"]                       = { spellID = 20066,   defID = 135224, nodeID = 105694 },
 	["Vindication"]                      = { spellID = 9452,    defID = 135232, nodeID = 105702 },
+	["Eye for an Eye"]                   = { spellID = 9799,    defID = 135228, nodeID = 105698 },
 	["Champion of the Light"]            = { spellID = 1311084, defID = 142634, nodeID = 110882 },
+	["Swift Judgement"]                  = { spellID = 1310994, defID = 142630, nodeID = 110878 },
 	["Unsealed Wrath"]                   = { spellID = 1310735, defID = 135222, nodeID = 105692 },
 	["Divine Strength"]                  = { spellID = 20262,   defID = 145961, nodeID = 113630 },
 	["Reverence"]                        = { spellID = 1310899, defID = 142623, nodeID = 110871 },
@@ -75,6 +80,8 @@ local TALENT_IDS = {
 	["Holy Conduit"]                     = { spellID = 1237268, defID = 135234, nodeID = 105704 },
 	["Purifying Power"]                  = { spellID = 429144,  defID = 134822, nodeID = 105327 },
 	["Divine Precision"]                 = { spellID = 1310904, defID = 134819, nodeID = 105324 },
+	["Divine Intellect"]                 = { spellID = 20257,   defID = 134827, nodeID = 105332 },
+	["Precision"]                        = { spellID = 20189,   defID = 135163, nodeID = 105638 },
 }
 
 local KEY_BY_SPELL_ID, KEY_BY_DEF_ID, KEY_BY_NODE_ID = {}, {}, {}
@@ -83,6 +90,26 @@ for key, ids in pairs(TALENT_IDS) do
 	if ids.defID   then KEY_BY_DEF_ID[ids.defID]     = key end
 	if ids.nodeID  then KEY_BY_NODE_ID[ids.nodeID]   = key end
 end
+
+local RET_TALENTS = {
+	["Benediction"] = true,
+	["Deflection"] = true,
+	["Improved Judgement"] = true,
+	["Conviction"] = true,
+	["Sanctified Judgement"] = true,
+	["Vindication"] = true,
+	["Holy Conduit"] = true,
+	["Seal of Command"] = true,
+	["Pursuit of Justice"] = true,
+	["Eye for an Eye"] = true,
+	["Sacred Arbiter"] = true,
+	["Two-Handed Weapon Specialization"] = true,
+	["Swift Judgement"] = true,
+	["Repentance"] = true,
+	["Vengeance"] = true,
+	["Champion of the Light"] = true,
+	["Unsealed Wrath"] = true,
+}
 
 Talents.BUILDS = BUILDS
 Talents.TALENT_IDS = TALENT_IDS
@@ -143,15 +170,48 @@ end
 function Talents:ComputePlan(currentRanks, buildId)
 	local build = BUILDS[buildId or "dps"] or BUILDS.dps
 	local ranks = currentRanks or {}
-	local targets = {}
-	local neededSoFar = {}
-	local nextTalent = nil
-
+	local rawTargets = {}
 	for _, name in ipairs(build.order) do
-		targets[name] = (targets[name] or 0) + 1
-		neededSoFar[name] = (neededSoFar[name] or 0) + 1
-		if not nextTalent and (ranks[name] or 0) < neededSoFar[name] then
-			nextTalent = name
+		rawTargets[name] = (rawTargets[name] or 0) + 1
+	end
+
+	local retSpent = 0
+	local retExcess = 0
+	for name, rank in pairs(ranks) do
+		if RET_TALENTS[name] and type(rank) == "number" and rank > 0 then
+			retSpent = retSpent + rank
+			local rawTarget = rawTargets[name] or 0
+			if rank > rawTarget then
+				retExcess = retExcess + (rank - rawTarget)
+			end
+		end
+	end
+
+	-- Drop the single-point Ret filler when an off-build Ret point already
+	-- unlocked the same tier threshold, avoiding an extra point in Ret.
+	local skipFiller = build.filler ~= nil and (ranks[build.filler] or 0) == 0 and retExcess >= 1
+
+	local targets = {}
+	for _, name in ipairs(build.order) do
+		if not (skipFiller and name == build.filler) then
+			targets[name] = (targets[name] or 0) + 1
+		end
+	end
+
+	local nextTalent = nil
+	if retSpent >= 30 and (ranks["Unsealed Wrath"] or 0) < 1 and (targets["Unsealed Wrath"] or 0) >= 1 then
+		nextTalent = "Unsealed Wrath"
+	else
+		local retBudgetFull = retSpent >= 31 and (ranks["Unsealed Wrath"] or 0) >= 1
+		local neededSoFar = {}
+		for _, name in ipairs(build.order) do
+			if not (skipFiller and name == build.filler) and not (RET_TALENTS[name] and retBudgetFull) then
+				neededSoFar[name] = (neededSoFar[name] or 0) + 1
+				if (ranks[name] or 0) < neededSoFar[name] then
+					nextTalent = name
+					break
+				end
+			end
 		end
 	end
 

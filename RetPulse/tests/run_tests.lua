@@ -1499,16 +1499,32 @@ Test("24. TalentAdvisor computes exact next talent and 51-point targets for DPS 
 	AssertEq(planDps.targets["Unsealed Wrath"], 1, "DPS build includes Unsealed Wrath (1/1)")
 	AssertEq(planDps.targets["Seal of Command"], 1, "DPS build includes Seal of Command (1/1)")
 	AssertEq(planDps.targets["Improved Seals"], 5, "DPS build includes Improved Seals (5/5)")
+	AssertEq(planDps.targets["Divine Intellect"], 5, "DPS build includes Divine Intellect (5/5)")
+	AssertEq(planDps.targets["Precision"], 3, "DPS build includes Precision (3/3)")
+	AssertEq(planDps.targets["Deflection"], 1, "DPS build includes Deflection filler (1/5)")
+	AssertEq(planDps.targets["Vindication"], nil, "DPS build omits nerfed Vindication")
 
-	-- After 5/5 Benediction and 1/2 Improved Judgement -> next must be Improved Judgement
-	local planMid = talents:ComputePlan({ ["Benediction"] = 5, ["Improved Judgement"] = 1 }, "dps")
-	AssertEq(planMid.nextTalent, "Improved Judgement", "Should recommend 2nd rank of Improved Judgement")
+	-- After 5/5 Benediction and 1/3 Conviction -> next must be Conviction
+	local planMid = talents:ComputePlan({ ["Benediction"] = 5, ["Conviction"] = 1 }, "dps")
+	AssertEq(planMid.nextTalent, "Conviction", "Should recommend 2nd rank of Conviction")
 	AssertEq(planMid.investedInBuild, 6, "Should count 6 invested points")
 
 	-- Leveling preset starts with Deflection
 	local planLvl = talents:ComputePlan({}, "leveling")
 	AssertEq(planLvl.totalPoints, 51, "Leveling build should have exactly 51 points")
 	AssertEq(planLvl.nextTalent, "Deflection", "Leveling build starts with Deflection")
+	AssertEq(planLvl.targets["Benediction"], 1, "Leveling build includes Benediction filler (1/5)")
+	AssertEq(planLvl.targets["Divine Intellect"], 5, "Leveling build includes Divine Intellect (5/5)")
+	AssertEq(planLvl.targets["Precision"], 3, "Leveling build includes Precision (3/3)")
+	AssertEq(planLvl.targets["Vindication"], nil, "Leveling build omits nerfed Vindication")
+
+	-- Verified Forever 16001 IDs for Protection 12/8/31 talents
+	AssertEq(talents.TALENT_IDS["Divine Intellect"].spellID, 20257, "Divine Intellect spellID")
+	AssertEq(talents.TALENT_IDS["Divine Intellect"].defID, 134827, "Divine Intellect defID")
+	AssertEq(talents.TALENT_IDS["Divine Intellect"].nodeID, 105332, "Divine Intellect nodeID")
+	AssertEq(talents.TALENT_IDS["Precision"].spellID, 20189, "Precision spellID")
+	AssertEq(talents.TALENT_IDS["Precision"].defID, 135163, "Precision defID")
+	AssertEq(talents.TALENT_IDS["Precision"].nodeID, 105638, "Precision nodeID")
 end)
 
 Test("25. TalentAdvisor attaches RP NEXT badge on PlayerSpellsFrame.TalentsFrame without overlapping Zygor", function()
@@ -7140,6 +7156,100 @@ Test("122. Righteous Fury warning does not block missing buffs, aura, group bles
 	ruUi:Refresh()
 	AssertEq(ruUi.status:GetText(), "THREAT BUFF ON!", "ruRU: Idle HUD with all buffs active falls back to THREAT BUFF ON!")
 	AssertEq(ruUi.threatBadge:IsShown(), false, "ruRU: Redundant RF ON! badge hides when main slot shows THREAT BUFF ON!")
+end)
+
+Test("123. TalentAdvisor handles off-build Retribution filler points without recommending Benediction over Unsealed Wrath or overspending 31 Ret", function()
+	local c = CreateEnv({})
+	local talents = c.ns:GetModule("Talents")
+
+	local baseRet = {
+		["Deflection"] = 5,
+		["Conviction"] = 3,
+		["Sanctified Judgement"] = 3,
+		["Improved Judgement"] = 2,
+		["Pursuit of Justice"] = 2,
+		["Seal of Command"] = 1,
+		["Sacred Arbiter"] = 1,
+		["Two-Handed Weapon Specialization"] = 3,
+		["Vengeance"] = 3,
+		["Repentance"] = 1,
+	}
+
+	local function copyRanks(extra)
+		local r = {}
+		for k, v in pairs(baseRet) do r[k] = v end
+		for k, v in pairs(extra or {}) do r[k] = v end
+		return r
+	end
+
+	-- 1. Level 40 (30 pts in Ret) with 1/3 Vindication instead of 1/5 Benediction filler -> recommends Unsealed Wrath, drops Benediction
+	local plan40 = talents:ComputePlan(copyRanks({ ["Vindication"] = 1, ["Champion of the Light"] = 5 }), "leveling")
+	AssertEq(plan40.nextTalent, "Unsealed Wrath", "At 30 Ret pts with off-build Vindication, level 40 must recommend Unsealed Wrath")
+	AssertEq(plan40.targets["Benediction"], nil, "Replaced Benediction filler must be omitted from targets")
+
+	-- 2. Level 41 / after picking Unsealed Wrath (31 pts in Ret, matching user screenshot) -> moves into Divine Strength (Holy)
+	local ranks31 = copyRanks({ ["Vindication"] = 1, ["Champion of the Light"] = 5, ["Unsealed Wrath"] = 1 })
+	local plan41 = talents:ComputePlan(ranks31, "leveling")
+	AssertEq(plan41.nextTalent, "Divine Strength", "With 31 Ret pts + Unsealed Wrath, next talent must move to Divine Strength")
+	AssertEq(plan41.targets["Benediction"], nil, "Benediction filler remains omitted at 31 Ret pts")
+
+	-- Verify RefreshOverlay reflects no badge on Benediction and RP NEXT on Divine Strength
+	local function makeTalentBtn(defID, ranksPurchased)
+		local btn = c.MakeFrame("Button")
+		btn.nodeInfo = { ranksPurchased = ranksPurchased, entryIDs = { defID } }
+		return btn
+	end
+	local nodeMap = {}
+	local defToRanks = {}
+	local idx = 1
+	for name, ids in pairs(talents.TALENT_IDS) do
+		local r = ranks31[name] or 0
+		nodeMap[idx] = makeTalentBtn(ids.defID, r)
+		defToRanks[ids.defID] = ids.defID
+		idx = idx + 1
+	end
+	local talentsFrame = c.MakeFrame("Frame")
+	talentsFrame._shown = true
+	talentsFrame.IsVisible = function() return true end
+	talentsFrame.configurationInfo = { ID = 1 }
+	talentsFrame.nodeIDToButton = nodeMap
+	c.env.PlayerSpellsFrame = { TalentsFrame = talentsFrame }
+	c.env.C_Traits = {
+		GetEntryInfo = function(_, entryID) return { definitionID = entryID } end,
+		GetDefinitionInfo = function(defID) return { spellID = nil } end,
+	}
+	-- Resolve via defID directly through nodeInfo/GetEntryInfo
+	for _, b in pairs(nodeMap) do
+		local did = b.nodeInfo.entryIDs[1]
+		b.nodeInfo.ID = nil
+		b.nodeInfo.entryIDs[1] = did
+	end
+	c.ns.db.talentBuild = "leveling"
+	talents:RefreshOverlay()
+	AssertEq(talents.activeOverlays["Benediction"], nil, "RefreshOverlay must not badge replaced Benediction filler")
+	Assert(talents.activeOverlays["Divine Strength"] ~= nil, "RefreshOverlay must badge Divine Strength")
+	AssertEq(talents.activeOverlays["Divine Strength"].badgeText:GetText(), "RP NEXT", "Divine Strength must show RP NEXT")
+
+	-- 3. Level 35 (25 pts in Ret) with 1/3 Vindication -> recommends Champion of the Light
+	local plan35 = talents:ComputePlan(copyRanks({ ["Vindication"] = 1 }), "leveling")
+	AssertEq(plan35.nextTalent, "Champion of the Light", "At 25 Ret pts with Vindication, next must be Champion of the Light")
+
+	-- 4. Level 34 (24 pts in Ret) with NO off-build Ret points -> still recommends Benediction filler
+	local plan34 = talents:ComputePlan(copyRanks({}), "leveling")
+	AssertEq(plan34.nextTalent, "Benediction", "At 24 Ret pts with no off-build points, next must still be Benediction")
+	AssertEq(plan34.targets["Benediction"], 1, "Benediction filler stays in targets when no off-build point replaced it")
+
+	-- 5. Switched preset without respec: dps preset with 5/5 Deflection, 0/5 Benediction, 1/3 Vindication, 5/5 Champion of the Light
+	local planDps30 = talents:ComputePlan(copyRanks({ ["Vindication"] = 1, ["Champion of the Light"] = 5 }), "dps")
+	AssertEq(planDps30.nextTalent, "Unsealed Wrath", "DPS preset with 30 Ret pts (5/5 Deflection + 1/3 Vindication) must recommend Unsealed Wrath")
+	local planDps31 = talents:ComputePlan(ranks31, "dps")
+	AssertEq(planDps31.nextTalent, "Divine Strength", "DPS preset with 31 Ret pts + Unsealed Wrath must advance to Divine Strength")
+
+	-- 6. DPS preset with 1/2 Eye for an Eye and 0/5 Deflection at 30 Ret pts -> omits Deflection filler, recommends Unsealed Wrath
+	local eyeRanks = copyRanks({ ["Deflection"] = 0, ["Benediction"] = 5, ["Eye for an Eye"] = 1, ["Champion of the Light"] = 5 })
+	local planEye = talents:ComputePlan(eyeRanks, "dps")
+	AssertEq(planEye.targets["Deflection"], nil, "DPS preset with Eye for an Eye must omit Deflection filler")
+	AssertEq(planEye.nextTalent, "Unsealed Wrath", "DPS preset with Eye for an Eye at 30 Ret pts must recommend Unsealed Wrath")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

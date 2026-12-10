@@ -168,12 +168,12 @@ ns.PulseWizard.Attach(SetupWizard, {
 						{
 							value = "dps",
 							title = "Unsealed Wrath (DPS)",
-							desc = "5/5 Benediction into 31 Retribution / 20 Holy.",
+							desc = "12/8/31: 5/5 Benediction, 31 Ret / 12 Holy / 8 Prot.",
 						},
 						{
 							value = "leveling",
 							title = "Retribution (Leveling)",
-							desc = "5/5 Deflection into 31 Retribution / 20 Holy.",
+							desc = "12/8/31: 5/5 Deflection, 31 Ret / 12 Holy / 8 Prot.",
 						},
 					},
 				},
