@@ -457,12 +457,14 @@ function PriorityQueue:Evaluate()
 	-- swing is imminent (spending another 1.5s GCD would miss the swing and waste
 	-- echo storage/detonation). Also returns cleanly from secondary -> primary
 	-- regardless of extra echoes gained via Windfury.
+	local hasPendingSwing = tracker and tracker.pendingSwing ~= nil
 	local targetPrimaryStacks = primaryStacks or 3
 	local targetSecondarySwings = secondaryStacks or 1
 	local wantTwistToSecondary = (not pvpActive) and hasUnsealedWrath and (secondaryName ~= nil)
 		and (activeSeal == primaryName) and (echoes >= targetPrimaryStacks)
 	local wantReturnToPrimary = (not pvpActive) and hasUnsealedWrath and (primaryName ~= nil) and (secondaryName ~= nil)
-		and (activeSeal == secondaryName) and (swingsWithSeal >= targetSecondarySwings)
+		and (activeSeal == secondaryName)
+		and (swingsWithSeal >= targetSecondarySwings or (echoes == 0 and not hasPendingSwing))
 	local pendingTwistSeal = (wantTwistToSecondary and secondaryName) or (wantReturnToPrimary and primaryName) or nil
 	local swingRem = tracker and tracker.GetSwingRemaining and tracker:GetSwingRemaining() or nil
 	local twistImminent = (pendingTwistSeal ~= nil) and (swingRem == nil or swingRem <= (GCD + 0.25))

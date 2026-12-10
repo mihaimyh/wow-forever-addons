@@ -240,6 +240,7 @@ function CombatTracker:OnLogin()
 		self.hadMeleeWithTarget = false
 		self.pullSawUndeadOrDemon = false
 		self.targetExorcismRejected = false
+		self.targetImmuneUntil = nil
 		if not InCombatLockdown() then
 			self.judgedCrusader = false
 		end
@@ -277,6 +278,7 @@ function CombatTracker:OnLogin()
 		self.targetExorcismRejected = false
 		self.targetExorcismEligible = nil
 		self.targetBuffCovered = false
+		self.targetImmuneUntil = nil
 		if self.lastSuggestedBuffUnit == "target" then
 			self:ClearLastSuggestedBuff()
 		end
@@ -487,6 +489,7 @@ function CombatTracker:Reset()
 	self.lastSealAtSwing = nil
 	self.swingsWithSeal = 0
 	self.hadMeleeWithTarget = false
+	self.targetImmuneUntil = nil
 	self:ResetSwing()
 end
 
@@ -545,10 +548,11 @@ function CombatTracker:OnSwing(duration, swingType)
 		self:ConfirmSwing(self.pendingSwing)
 	end
 
+	local targetImmune = (self.targetImmuneUntil ~= nil and now <= self.targetImmuneUntil)
 	local pending = {
 		at = now,
 		seal = self:GetActiveSeal(),
-		missed = false,
+		missed = targetImmune,
 		inRange = true,
 		auraConfirmed = false,
 	}
@@ -560,11 +564,10 @@ end
 
 -- Unsealed Wrath echo updates trigger UNIT_AURA on the player within ~0.02s of
 -- a landed swing; use that as a positive hit confirmation when groupmates hit
--- the same target. Never read raw aura tables here (taint-safe in combat).
+-- the same target, and opportunistically sync live CDM stack counts when
+-- Blizzard Cooldown Manager exposes them. Never read raw aura tables here.
 function CombatTracker:OnPlayerAura()
 	if not InCombatLockdown() then return end
-	local pending = self.pendingSwing
-	if not pending or pending.auraConfirmed or not pending.seal then return end
 
 	local engine = ns:GetModule("WeaponEngine")
 	local db = ns.db or {}
@@ -572,6 +575,28 @@ function CombatTracker:OnPlayerAura()
 	if not hasUnsealedWrath then return end
 
 	local now = GetTime()
+	if self.cdmFrames and #self.cdmFrames > 0 then
+		local cdmStacks = self:ReadCdmEchoes()
+		if cdmStacks ~= nil then
+			self.auraReadable = true
+			local clamped = math.min(math.max(cdmStacks, 0), MAX_ECHOES)
+			self.echoes = clamped
+			if clamped > 0 then
+				if type(self.cdmExpiresAt) == "number" and self.cdmExpiresAt > now then
+					self.lastEchoAt = self.cdmExpiresAt - ECHO_DURATION
+				else
+					self.lastEchoAt = now
+				end
+			else
+				self.lastEchoAt = nil
+			end
+		end
+	end
+
+	local pending = self.pendingSwing
+	if not pending or pending.auraConfirmed or not pending.seal then return end
+	if self.targetImmuneUntil and now <= self.targetImmuneUntil then return end
+
 	if self.lastPlayerCastAt and (now - self.lastPlayerCastAt) <= 0.04 then
 		return
 	end
@@ -581,10 +606,25 @@ function CombatTracker:OnPlayerAura()
 	end
 end
 
--- Target-side combat result. Only misses matter here: a landed hit is the
--- absence of a miss event, so this is a one-way flag.
+-- Target-side combat result. Only misses/immunities matter here: a landed hit
+-- is the absence of a miss event, so this is a one-way flag.
 function CombatTracker:OnUnitCombat(unit, action)
-	if unit ~= "target" or ns.IsSecret(action) or type(action) ~= "string" or not MISS_EVENTS[action] then return end
+	if unit ~= "target" or ns.IsSecret(action) or type(action) ~= "string" then return end
+	if action == "WOUND" then
+		self.targetImmuneUntil = nil
+		return
+	end
+	if action == "IMMUNE" then
+		local now = GetTime()
+		self.targetImmuneUntil = now + 1.5
+		local pending = self.pendingSwing
+		if pending and (now - pending.at) <= MISS_WINDOW then
+			pending.missed = true
+			pending.auraConfirmed = false
+		end
+		return
+	end
+	if not MISS_EVENTS[action] then return end
 	local pending = self.pendingSwing
 	if not pending or pending.missed or pending.auraConfirmed then return end
 	local inGroup = SafeBool(IsInGroup) == true

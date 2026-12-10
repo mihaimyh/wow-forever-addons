@@ -7387,6 +7387,101 @@ Test("124. Unsealed Wrath: killing blow keeps echo, real Echo of Command (131170
 	Assert(pq:Evaluate() ~= "Seal of Command", "Must not recommend swapping back to Command before Righteousness has swung")
 end)
 
+Test("125. Unsealed Wrath: expired echoes on secondary return to primary, IMMUNE phases block echoes, and live CDM syncs on UNIT_AURA", function()
+	local cdmStacks = 0
+	local c = CreateEnv({
+		playerLevel = 40,
+		weaponSpeed = 3.3,
+		knownSpells = {
+			["Unsealed Wrath"] = 1310735,
+			["Seal of Command"] = 20375,
+			["Seal of Righteousness"] = 20288,
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+		},
+		usableSpells = {
+			["Seal of Command"] = true,
+			["Seal of Righteousness"] = true,
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+		},
+		cdmAPI = {
+			GetCooldownViewerCategorySet = function(cat)
+				if cat == 0 then return { 42 } end
+				return {}
+			end,
+			GetCooldownViewerCooldownInfo = function(id)
+				if id == 42 then return { spellID = 1310735 } end
+				return nil
+			end,
+		},
+	})
+	local tracker = c.ns:GetModule("CombatTracker")
+	local pq = c.ns:GetModule("PriorityQueue")
+
+	-- 1. Echoes expire (>15s) while on secondary seal (e.g. stunned before landing detonation swing) -> return to primary
+	c.SetCombat(true)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc1", 20375)
+	c.Advance(1.6)
+	for _ = 1, 3 do
+		c.Fire("PLAYER_SWING", 3.3, 0)
+		c.Advance(3.3)
+	end
+	AssertEq(tracker:GetEchoes(), 3, "Built 3 echoes under Seal of Command")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sr1", 20288) -- twist to Seal of Righteousness
+	c.Advance(16.0) -- stunned/kited 16s; echoes expire to 0 with swingsWithSeal = 0 and no pendingSwing
+	AssertEq(tracker:GetEchoes(), 0, "Echoes expired after 16s")
+	AssertEq(tracker:GetSwingsWithSeal(), 0, "No detonation swing happened")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j1", 20271)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs1", 678)
+	c.Advance(1.6)
+	AssertEq(pq:Evaluate(), "Seal of Command", "Must return to primary Seal of Command once echoes expire on secondary seal")
+
+	-- 2. Target IMMUNE phase: pre-swing IMMUNE + healer UNIT_AURA must NOT award echo; post-swing IMMUNE in group overrides
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc2", 20375)
+	c.Advance(1.6)
+	c.env.IsInGroup = function() return true end
+	c.Fire("UNIT_COMBAT", "target", "IMMUNE")
+	c.Advance(0.01)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.02)
+	c.Fire("UNIT_AURA", "player") -- e.g. healer HoT/buff during boss immune phase
+	c.Advance(0.30)
+	AssertEq(tracker:GetEchoes(), 0, "Target IMMUNE before swing must block echo even if UNIT_AURA fires")
+
+	c.Advance(3.1)
+	c.Fire("UNIT_COMBAT", "target", "WOUND") -- clear prior immune window
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.15)
+	c.Fire("UNIT_COMBAT", "target", "IMMUNE") -- post-swing IMMUNE in group (> 0.08s GROUP_MISS_WINDOW)
+	c.Advance(0.20)
+	AssertEq(tracker:GetEchoes(), 0, "Post-swing IMMUNE in group must cancel echo")
+
+	-- WOUND clears targetImmuneUntil so the next swing lands normally
+	c.Advance(3.1)
+	c.Fire("UNIT_COMBAT", "target", "WOUND")
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.30)
+	AssertEq(tracker:GetEchoes(), 1, "UNIT_COMBAT WOUND clears immune window and next swing earns 1 echo")
+
+	-- 3. Live CDM sync on UNIT_AURA player (e.g. Windfury / extra attacks in combat)
+	local cdmChild = c.MakeFrame("Frame")
+	cdmChild.itemData = {
+		cooldownID = 42,
+		auraDataCached = { applications = 3, expirationTime = c.env.GetTime() + 15 },
+	}
+	local viewer = c.MakeFrame("Frame")
+	viewer._children = { cdmChild }
+	c.env.BuffIconCooldownViewer = viewer
+	tracker:RefreshCdm()
+	AssertEq(#tracker.cdmFrames, 1, "CDM viewer discovered")
+
+	cdmStacks = 3
+	cdmChild.itemData.auraDataCached.applications = cdmStacks
+	c.Fire("UNIT_AURA", "player")
+	AssertEq(tracker:GetEchoes(), 3, "UNIT_AURA player in combat syncs live CDM stack count (3) immediately")
+end)
+
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	os.exit(1)
