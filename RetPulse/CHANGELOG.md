@@ -2,6 +2,17 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.7.3] - 2026-12-11
+
+### Added
+- **Configurable Echo detonation screen effect** (`FX.lua`, `CombatTracker.lua`, `Config.lua`, `Core.lua`): optional radiant holy burst on screen whenever Unsealed Wrath echoes are consumed by a seal twist (works in both Nameplate Mode and Classic HUD), with Settings controls for 5 visual styles (`Radiant Burst`, `Holy Shockwave`, `Starburst Sparks`, `Minimal Crest`, `Pure Holy Burst`), intensity (`0.3–1.8`), X/Y screen position, live preview above Settings, and `/rp detonate [test | style <name> | reset | on | off]`.
+
+### Fixed
+- **Prevent primary ↔ secondary seal ping-pong** (`CombatTracker.lua`, `PriorityQueue.lua`): track which seal owns the stored echoes (`GetEchoSeal()`) so swapping to the primary seal to detonate 3 echoes built under the secondary seal never immediately recommends swapping back to the secondary seal.
+- **Late previous-seal swing confirmation** (`CombatTracker.lua`): delayed swing confirmations from the previous seal after a fast seal swap no longer increment `swingsWithSeal` on the newly cast seal.
+- **Expired echoes on secondary seal, boss `IMMUNE` swings, and live CDM sync** (`PriorityQueue.lua`, `CombatTracker.lua`): return to the primary seal immediately if stored echoes expire while on the secondary seal; block phantom echoes during target `IMMUNE` windows even when healer buffs fire `UNIT_AURA`; sync live Blizzard Cooldown Manager stacks on `UNIT_AURA` in combat.
+- **Verified WoW: Forever 16001 Echo spell IDs (all locales)** (`CombatTracker.lua`): match `Echo of Fury` (`1311701`), `Echo of Command` (`1311703`), `Echo of Righteousness` (`1311704`), and `Echo of Justice` (`1311705`) directly by spell ID for reliable English and non-English (`ruRU`, etc.) support.
+
 ## [2.7.2] - 2026-12-10
 
 ### Fixed
