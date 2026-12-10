@@ -2,6 +2,13 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.7.2] - 2026-12-10
+
+### Fixed
+- **Unsealed Wrath killing-blow echo retention** (`CombatTracker.lua`): capture melee swing range at `PLAYER_SWING` time so killing blows where the target dies before swing confirmation no longer drop the earned echo.
+- **Real `Echo of …` aura sync** (`CombatTracker.lua`, `Core.lua`): recognize WoW: Forever's real `Echo of Command` (`1311703`) and dynamically discovered `Echo of …` buffs (including localized clients), resync exact echo stacks and expiration timers out of combat on `PLAYER_REGEN_ENABLED` / `RefreshSeal`, and update `/rp debug` to probe `ReadAuraEchoes()`.
+- **Party/raid `UNIT_COMBAT` false-miss filtering** (`CombatTracker.lua`): tighten swing confirmation from `0.9s` to `0.25s` (`0.08s` in groups) and confirm landed Echo hits via `UNIT_AURA player` so teammates' `MISS`/`PARRY`/`DODGE` events on a shared target no longer cancel the Paladin's echoes.
+
 ## [2.7.1] - 2026-12-10
 
 ### Changed
