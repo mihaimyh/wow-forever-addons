@@ -1911,6 +1911,7 @@ Test("35. ConfirmSwing credits the seal that was active when the swing happened"
 	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "b", 20288) -- back to Righteousness
 	tracker:CountEcho("Seal of Fury") -- late confirmation of a swing made under Fury
 	AssertEq(tracker.echoes, 3, "A late swing under Fury must not be judged against the new seal")
+	AssertEq(tracker:GetSwingsWithSeal(), 0, "A late confirmation from the previous seal must not count as a detonation swing for the newly cast seal")
 end)
 
 Test("36. Learned cooldown never inflates from a delayed cast", function()
@@ -7365,6 +7366,25 @@ Test("124. Unsealed Wrath: killing blow keeps echo, real Echo of Command (131170
 	}
 	tracker:RefreshSeal()
 	AssertEq(tracker:GetEchoes(), 0, "Clean OOC scan with no Echo buff clears stale echoes to 0")
+
+	-- 4. Late confirmation of a Seal of Command swing after swapping to Seal of Righteousness
+	-- must NOT increment swingsWithSeal for Righteousness or prematurely recommend swapping back
+	c.SetCombat(true)
+	local pq = c.ns:GetModule("PriorityQueue")
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc2", 20375)
+	c.Advance(1.6)
+	for _ = 1, 3 do
+		c.Fire("PLAYER_SWING", 2.87, 0)
+		c.Advance(2.9)
+	end
+	AssertEq(tracker:GetEchoes(), 3, "3 echoes built under Seal of Command")
+	c.Fire("PLAYER_SWING", 2.87, 0) -- 4th swing under Command
+	c.Advance(0.20)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sr2", 20288) -- twist into Seal of Righteousness before 0.25s confirm
+	c.Advance(0.10) -- ConfirmSwing fires for the old Seal of Command swing
+	AssertEq(tracker:GetSwingsWithSeal(), 0, "Late Command confirmation must leave Righteousness swingsWithSeal at 0")
+	c.Advance(1.3) -- GCD ends
+	Assert(pq:Evaluate() ~= "Seal of Command", "Must not recommend swapping back to Command before Righteousness has swung")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

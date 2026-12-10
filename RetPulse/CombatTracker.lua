@@ -2706,7 +2706,8 @@ function CombatTracker:CountEcho(sealOverride, inRangeOverride)
 		return
 	end
 
-	local seal = sealOverride or self:GetActiveSeal()
+	local activeSeal = self:GetActiveSeal()
+	local seal = sealOverride or activeSeal
 	if not seal then
 		self.echoes = 0
 		return
@@ -2714,10 +2715,15 @@ function CombatTracker:CountEcho(sealOverride, inRangeOverride)
 
 	-- A different seal than the one on the previous swing consumed every echo.
 	-- That swing is itself the first swing with the new seal (the detonation).
+	-- Only credit swingsWithSeal when this swing belongs to the currently active
+	-- seal; a late confirmation from the previous seal after a swap must never
+	-- count as the detonation swing of the newly cast seal.
 	if self.lastSealAtSwing ~= nil and self.lastSealAtSwing ~= seal then
 		self.echoes = 0
-		self.swingsWithSeal = 1
-	else
+		if seal == activeSeal then
+			self.swingsWithSeal = 1
+		end
+	elseif seal == activeSeal then
 		self.swingsWithSeal = (self.swingsWithSeal or 0) + 1
 	end
 	self.lastSealAtSwing = seal
