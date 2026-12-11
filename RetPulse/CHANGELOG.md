@@ -2,6 +2,13 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.7.4] - 2026-12-11
+
+### Fixed
+- **Parry-Hasted swings no longer dropped (`CombatTracker.lua`)**: replace the fixed `remaining > 0.25` duplicate filter with a proportional minimum swing interval (`18%` of swing duration, `>= 0.20s`), so real swings shortened by Parry Haste are counted instead of leaving Echo pips stuck below the server count during multi-mob combat.
+- **Delayed solo miss/dodge/parry rollback (`CombatTracker.lua`)**: snapshot pre-swing Echo state on `UNIT_AURA`-unconfirmed swings and roll back cleanly when delayed `UNIT_COMBAT` `MISS`/`DODGE`/`PARRY`/`IMMUNE` events arrive up to `1.05s` after `PLAYER_SWING`, preventing phantom stacks and false detonation resets (cleared on target switch, combat end, and aura/CDM sync).
+- **Same-frame cast + `WOUND` + `UNIT_AURA` confirmation & 3/3 duration refresh (`CombatTracker.lua`)**: allow `UNIT_AURA player` to confirm landed swings alongside a same-frame `WOUND` even when `Holy Strike` or a Seal is cast in the same frame, and refresh the 15s Echo decay timer on landed swings at 3/3 stacks.
+
 ## [2.7.3] - 2026-12-11
 
 ### Added
