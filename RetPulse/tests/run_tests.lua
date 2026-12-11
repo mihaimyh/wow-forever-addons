@@ -7855,6 +7855,126 @@ Test("129. Russian (ruRU) verified Echo spell IDs (1311701/1311703/1311704/13117
 	Assert(pq:Evaluate() ~= "Печать праведности", "ruRU must not ping-pong back to Печать праведности before detonating")
 end)
 
+Test("130. Unsealed Wrath: Parry Haste accepted, late solo misses roll back, same-frame cast+WOUND confirms, target switch clears rollback, and 3/3 refreshes duration", function()
+	local c = CreateEnv({
+		playerLevel = 40,
+		weaponSpeed = 3.3,
+		knownSpells = {
+			["Unsealed Wrath"] = 1310735,
+			["Seal of Command"] = 20375,
+			["Seal of Righteousness"] = 20288,
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+		},
+		usableSpells = {
+			["Seal of Command"] = true,
+			["Seal of Righteousness"] = true,
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+		},
+	})
+	local tracker = c.ns:GetModule("CombatTracker")
+	c.SetCombat(true)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc1", 20375)
+	c.Advance(1.6)
+
+	-- 1. Parry Haste swing accepted (+1.93s on 3.3s weapon) while true duplicate (+0.30s) is rejected
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.30)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	AssertEq(tracker.swingRejected, 1, "True duplicate swing at +0.30s must still be rejected")
+	AssertEq(tracker:GetEchoes(), 1, "1st swing -> 1 echo")
+
+	c.Advance(1.63) -- total +1.93s from 1st swing (Parry Haste: remaining = 1.37s > 0.25s)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Fire("UNIT_AURA", "player")
+	c.Advance(0.30)
+	AssertEq(tracker.swingRejected, 1, "Parry-Hasted swing at +1.93s must NOT be rejected")
+	AssertEq(tracker:GetEchoes(), 2, "Parry-Hasted swing adds 2nd echo")
+
+	-- 2. Delayed solo DODGE at +0.43s rolls back unconfirmed speculative echo
+	c.Advance(3.0)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Advance(0.30) -- ConfirmSwing fires speculatively without UNIT_AURA
+	AssertEq(tracker:GetEchoes(), 3, "Speculatively shows 3 before late DODGE arrives")
+	c.Advance(0.13) -- +0.43s from swing
+	c.Fire("UNIT_COMBAT", "target", "DODGE")
+	AssertEq(tracker:GetEchoes(), 2, "Late solo DODGE at +0.43s rolls back speculative echo to 2")
+	local missedAfterDodge = tracker.swingsMissed
+
+	-- 3. Delayed solo MISS at +0.99s on detonation swing restores 3 Echo of Command stacks
+	c.Advance(3.0)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Fire("UNIT_AURA", "player")
+	c.Advance(0.30)
+	AssertEq(tracker:GetEchoes(), 3, "3 echoes built under Seal of Command")
+
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sr1", 20288) -- swap to Seal of Righteousness
+	c.Advance(1.6)
+	c.Fire("PLAYER_SWING", 3.3, 0) -- detonation swing (no UNIT_AURA -> missed)
+	c.Advance(0.30) -- speculative ConfirmSwing transitions to 1 Righteousness echo
+	AssertEq(tracker:GetEchoes(), 1, "Speculative detonation shows 1 echo before late MISS arrives")
+	c.Advance(0.69) -- +0.99s from swing
+	c.Fire("UNIT_COMBAT", "target", "MISS")
+	AssertEq(tracker:GetEchoes(), 3, "Late solo MISS at +0.99s restores 3 Echo of Command stacks")
+	AssertEq(tracker:GetEchoSeal(), "Seal of Command", "Late MISS restores GetEchoSeal to Seal of Command")
+	AssertEq(tracker:GetSwingsWithSeal(), 0, "Late MISS restores Righteousness swingsWithSeal to 0")
+	AssertEq(tracker.swingsMissed, missedAfterDodge + 1, "Late MISS increments swingsMissed")
+
+	-- 4a. Swing confirmed by UNIT_AURA is shielded from late miss
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc2", 20375)
+	c.Advance(1.6)
+	tracker.echoes = 1
+	tracker.lastSealAtSwing = "Seal of Command"
+	tracker.lastEchoAt = c.env.GetTime()
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Fire("UNIT_AURA", "player")
+	c.Advance(0.45)
+	c.Fire("UNIT_COMBAT", "target", "DODGE")
+	AssertEq(tracker:GetEchoes(), 2, "UNIT_AURA-confirmed swing must NOT roll back on late DODGE")
+
+	-- 4b. Same-frame Seal cast + PLAYER_SWING + PARRY + WOUND + UNIT_AURA confirms detonation
+	tracker.echoes = 3
+	tracker.lastSealAtSwing = "Seal of Command"
+	tracker.lastEchoAt = c.env.GetTime()
+	c.Advance(3.0)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sr2", 20288)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Fire("UNIT_COMBAT", "target", "PARRY")
+	c.Fire("UNIT_COMBAT", "target", "WOUND")
+	c.Fire("UNIT_AURA", "player")
+	c.Advance(0.30)
+	AssertEq(tracker:GetEchoes(), 1, "Same-frame Seal cast + WOUND + UNIT_AURA confirms detonation despite PARRY")
+	AssertEq(tracker:GetEchoSeal(), "Seal of Righteousness", "Confirmed detonation sets Echo seal to Seal of Righteousness")
+
+	-- 4c. Target switch clears lastUnconfirmedSwing so miss on new target does not roll back old swing
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc3", 20375)
+	c.Advance(1.6)
+	c.Fire("PLAYER_SWING", 3.3, 0) -- no UNIT_AURA
+	c.Advance(0.30) -- speculative detonation -> 1 Command echo, lastUnconfirmedSwing set
+	AssertEq(tracker:GetEchoes(), 1, "Speculative Command echo = 1")
+	c.Fire("PLAYER_TARGET_CHANGED")
+	c.Advance(0.20)
+	c.Fire("UNIT_COMBAT", "target", "DODGE")
+	AssertEq(tracker:GetEchoes(), 1, "DODGE on newly selected target must not roll back previous target's swing")
+
+	-- 5. Landing a swing at 3/3 echoes refreshes the 15s duration
+	c.Advance(3.0)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Fire("UNIT_AURA", "player")
+	c.Advance(3.3)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Fire("UNIT_AURA", "player")
+	c.Advance(0.30)
+	AssertEq(tracker:GetEchoes(), 3, "Built 3 echoes")
+	c.Advance(10.0)
+	c.Fire("PLAYER_SWING", 3.3, 0)
+	c.Fire("UNIT_AURA", "player")
+	c.Advance(0.30) -- ConfirmSwing fires at +0.25s (10.55s since 3rd swing)
+	c.Advance(10.0) -- 20.55s since 3rd swing, 10.30s since 4th swing
+	AssertEq(tracker:GetEchoes(), 3, "4th swing at 3/3 cap refreshes 15s echo duration")
+end)
+
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	os.exit(1)

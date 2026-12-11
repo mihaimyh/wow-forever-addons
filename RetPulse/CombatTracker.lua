@@ -37,6 +37,9 @@ local SEAL_DURATION = 30
 local MISS_WINDOW = 0.25
 local GROUP_MISS_WINDOW = 0.08
 local AURA_CONFIRM_WINDOW = 0.12
+local LATE_MISS_WINDOW = 1.05
+local SWING_WOUND_WINDOW = 0.04
+local MIN_SWING_RATIO = 0.18
 local SafeBool = ns.SafeBool
 local IsSpellKnownByName = ns.IsSpellKnownByName
 local NormalizePlayerName = ns.NormalizePlayerName
@@ -253,6 +256,7 @@ function CombatTracker:OnLogin()
 		self.pullSawUndeadOrDemon = false
 		self.targetExorcismRejected = false
 		self.targetImmuneUntil = nil
+		self.lastUnconfirmedSwing = nil
 		if not InCombatLockdown() then
 			self.judgedCrusader = false
 		end
@@ -291,6 +295,7 @@ function CombatTracker:OnLogin()
 		self.targetExorcismEligible = nil
 		self.targetBuffCovered = false
 		self.targetImmuneUntil = nil
+		self.lastUnconfirmedSwing = nil
 		if self.lastSuggestedBuffUnit == "target" then
 			self:ClearLastSuggestedBuff()
 		end
@@ -502,6 +507,7 @@ function CombatTracker:Reset()
 	self.swingsWithSeal = 0
 	self.hadMeleeWithTarget = false
 	self.targetImmuneUntil = nil
+	self.lastUnconfirmedSwing = nil
 	self:ResetSwing()
 end
 
@@ -530,10 +536,11 @@ function CombatTracker:OnSwing(duration, swingType)
 	local now = GetTime()
 
 	-- The client sometimes fires a second swing event mid-cycle. If the current
-	-- swing has not finished, the event cannot be a new swing, so drop it:
-	-- restarting the ring there is exactly what made it look faster.
-	local remaining = self:GetSwingRemaining()
-	if self.swingKnown and remaining and remaining > 0.25 then
+	-- swing barely started (< MIN_SWING_RATIO of swingDuration), drop it as a
+	-- duplicate while allowing real Parry-Hasted swings (>= ~20% floor) through.
+	local elapsed = self.swingStart and (now - self.swingStart) or nil
+	local minInterval = math.max(0.20, (self.swingDuration or 0) * MIN_SWING_RATIO)
+	if self.swingKnown and elapsed and elapsed < minInterval then
 		self.swingRejected = (self.swingRejected or 0) + 1
 		return
 	end
@@ -543,6 +550,7 @@ function CombatTracker:OnSwing(duration, swingType)
 	self.notFacingUntil = nil
 	self.outOfRangeUntil = nil
 	self.hadMeleeWithTarget = true
+	self.lastUnconfirmedSwing = nil
 
 	if ns.IsReadable(duration) then
 		self.swingStart = now
@@ -567,6 +575,8 @@ function CombatTracker:OnSwing(duration, swingType)
 		missed = targetImmune,
 		inRange = true,
 		auraConfirmed = false,
+		sawWound = false,
+		sawAuraWithCast = false,
 	}
 	self.pendingSwing = pending
 	C_Timer.After(MISS_WINDOW, function()
@@ -591,6 +601,7 @@ function CombatTracker:OnPlayerAura()
 		local cdmStacks = self:ReadCdmEchoes()
 		if cdmStacks ~= nil then
 			self.auraReadable = true
+			self.lastUnconfirmedSwing = nil
 			local clamped = math.min(math.max(cdmStacks, 0), MAX_ECHOES)
 			self.echoes = clamped
 			if clamped > 0 then
@@ -609,12 +620,36 @@ function CombatTracker:OnPlayerAura()
 	if not pending or pending.auraConfirmed or not pending.seal then return end
 	if self.targetImmuneUntil and now <= self.targetImmuneUntil then return end
 
-	if self.lastPlayerCastAt and (now - self.lastPlayerCastAt) <= 0.04 then
-		return
-	end
 	if (now - pending.at) <= AURA_CONFIRM_WINDOW then
+		if (not pending.sawWound) and self.lastPlayerCastAt and (now - self.lastPlayerCastAt) <= 0.04 then
+			pending.sawAuraWithCast = true
+			return
+		end
 		pending.auraConfirmed = true
 		pending.missed = false
+	end
+end
+
+function CombatTracker:RollbackUnconfirmedSwing(action)
+	if self.pendingSwing ~= nil then return end
+	local u = self.lastUnconfirmedSwing
+	if not u then return end
+	self.lastUnconfirmedSwing = nil
+	self.echoes = u.prevEchoes
+	self.lastEchoAt = u.prevLastEchoAt
+	self.lastSealAtSwing = u.prevLastSealAtSwing
+	if self:GetActiveSeal() == u.seal then
+		self.swingsWithSeal = u.prevSwingsWithSeal
+	end
+	self.swingsMissed = (self.swingsMissed or 0) + 1
+
+	local diag = ns:GetModule("Diag")
+	if diag and diag.t0 then
+		diag:Add("SWINGROLLBACK",
+			tostring(action or "miss"),
+			"seal=" .. tostring(u.seal or "none"),
+			"model=" .. tostring(self.echoes),
+			"missed=" .. tostring(self.swingsMissed))
 	end
 end
 
@@ -622,27 +657,45 @@ end
 -- is the absence of a miss event, so this is a one-way flag.
 function CombatTracker:OnUnitCombat(unit, action)
 	if unit ~= "target" or ns.IsSecret(action) or type(action) ~= "string" then return end
+	local now = GetTime()
 	if action == "WOUND" then
 		self.targetImmuneUntil = nil
+		local pending = self.pendingSwing
+		if pending and (now - pending.at) <= SWING_WOUND_WINDOW then
+			pending.sawWound = true
+			if pending.sawAuraWithCast and (not pending.auraConfirmed) and (now - pending.at) <= AURA_CONFIRM_WINDOW then
+				pending.auraConfirmed = true
+				pending.missed = false
+			end
+		end
 		return
 	end
 	if action == "IMMUNE" then
-		local now = GetTime()
 		self.targetImmuneUntil = now + 1.5
 		local pending = self.pendingSwing
 		if pending and (now - pending.at) <= MISS_WINDOW then
 			pending.missed = true
 			pending.auraConfirmed = false
+		elseif not pending and self.lastUnconfirmedSwing
+			and (now - self.lastUnconfirmedSwing.at) <= LATE_MISS_WINDOW
+			and not (self.lastPlayerCastAt and (now - self.lastPlayerCastAt) <= 0.04) then
+			self:RollbackUnconfirmedSwing("IMMUNE")
 		end
 		return
 	end
 	if not MISS_EVENTS[action] then return end
 	local pending = self.pendingSwing
-	if not pending or pending.missed or pending.auraConfirmed then return end
 	local inGroup = SafeBool(IsInGroup) == true
-	local window = inGroup and GROUP_MISS_WINDOW or MISS_WINDOW
-	if (GetTime() - pending.at) <= window then
-		pending.missed = true
+	if pending then
+		if pending.missed or pending.auraConfirmed then return end
+		local window = inGroup and GROUP_MISS_WINDOW or MISS_WINDOW
+		if (now - pending.at) <= window then
+			pending.missed = true
+		end
+	elseif not inGroup and self.lastUnconfirmedSwing
+		and (now - self.lastUnconfirmedSwing.at) <= LATE_MISS_WINDOW
+		and not (self.lastPlayerCastAt and (now - self.lastPlayerCastAt) <= 0.04) then
+		self:RollbackUnconfirmedSwing(action)
 	end
 end
 
@@ -653,10 +706,25 @@ function CombatTracker:ConfirmSwing(pending)
 	self.swingsTotal = (self.swingsTotal or 0) + 1
 	if pending.missed then
 		self.swingsMissed = (self.swingsMissed or 0) + 1
-	end
-
-	if not pending.missed then
+		self.lastUnconfirmedSwing = nil
+	else
+		local prevEchoes = self:GetEchoes()
+		local prevLastEchoAt = self.lastEchoAt
+		local prevLastSealAtSwing = self.lastSealAtSwing
+		local prevSwingsWithSeal = self.swingsWithSeal
 		self:CountEcho(pending.seal, pending.inRange)
+		if not pending.auraConfirmed and not self.auraReadable then
+			self.lastUnconfirmedSwing = {
+				at = pending.at,
+				seal = pending.seal,
+				prevEchoes = prevEchoes,
+				prevLastEchoAt = prevLastEchoAt,
+				prevLastSealAtSwing = prevLastSealAtSwing,
+				prevSwingsWithSeal = prevSwingsWithSeal,
+			}
+		else
+			self.lastUnconfirmedSwing = nil
+		end
 	end
 
 	local diag = ns:GetModule("Diag")
@@ -1284,6 +1352,7 @@ function CombatTracker:RefreshSeal()
 		end
 		if foundEcho then
 			self.auraReadable = true
+			self.lastUnconfirmedSwing = nil
 			self.echoes = math.min(math.max(foundEchoStacks, 1), MAX_ECHOES)
 			if foundEchoExpiry and foundEchoExpiry > GetTime() then
 				self.lastEchoAt = foundEchoExpiry - ECHO_DURATION
@@ -1294,6 +1363,7 @@ function CombatTracker:RefreshSeal()
 				self.lastSealAtSwing = foundEchoSeal
 			end
 		elseif not self.pendingSwing and self.echoes and self.echoes > 0 then
+			self.lastUnconfirmedSwing = nil
 			self.echoes = 0
 			self.lastEchoAt = nil
 			self.lastSealAtSwing = nil
@@ -2478,6 +2548,7 @@ function CombatTracker:OnWeaponChanged()
 	self:ResetSwing()
 
 	if previous ~= nil and current ~= previous then
+		self.lastUnconfirmedSwing = nil
 		self.echoes = 0
 		self.lastEchoAt = nil
 		self.lastSealAtSwing = nil
@@ -2803,10 +2874,10 @@ function CombatTracker:CountEcho(sealOverride, inRangeOverride)
 	end
 
 	if not inRange then return end
+	self.lastEchoAt = GetTime()
 	if self.echoes >= MAX_ECHOES then return end
 
 	self.echoes = self.echoes + 1
-	self.lastEchoAt = GetTime()
 end
 
 function CombatTracker:GetEchoes()
