@@ -6,6 +6,14 @@ local addonName, ns = ...
 -- WoW: Forever is the Camelot game type inside the Mainline client family.
 -- Midnight's addon restrictions apply: no combat log, secret values in combat.
 ns.printColor = "c8a44a"
+ns.CURSEFORGE_URL = "https://www.curseforge.com/wow/addons/retpulse/comments"
+ns.GITHUB_ISSUES_URL = "https://github.com/mihaimyh/wow-forever-addons/issues/new/choose"
+
+ns._onErrorRecorded = function()
+	if ns._errorHintShown then return end
+	ns._errorHintShown = true
+	ns:Print("caught an error — type |cffffffff/rp bug|r to copy a bug report.")
+end
 
 -- ID-backed localized spell registry. Reference spell IDs resolve to the
 -- client's localized spell name so ranked spell APIs (C_Spell.*,
@@ -906,9 +914,112 @@ function ns:HandleSlash(msg)
 	elseif cmd == "buffdebug" then
 		ns:RunBuffDebug((rest or ""):lower())
 		return
+	elseif cmd == "feedback" then
+		ns:OpenFeedback("feedback")
+		return
+	elseif cmd == "bug" or cmd == "report" or cmd == "issue" then
+		ns:OpenFeedback("bug")
+		return
 	end
 
-	ns:Print("commands: config | setup | lock | unlock | visibility combat|target|always|never | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | detonate | rings | wheel | sound | scale | reset | debug | buffdebug")
+	ns:Print("commands: config | setup | lock | unlock | visibility combat|target|always|never | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | detonate | rings | wheel | sound | scale | feedback | bug | reset | debug | buffdebug")
+end
+
+function ns:BuildBugReportSnapshot()
+	local db = ns.db or {}
+	local tracker = ns:GetModule("CombatTracker")
+	local engine = ns:GetModule("WeaponEngine")
+
+	local addonVersion = "unknown"
+	if C_AddOns and C_AddOns.GetAddOnMetadata then
+		local okV, ver = pcall(C_AddOns.GetAddOnMetadata, addonName, "Version")
+		if okV and ns.IsReadable(ver) and type(ver) == "string" and ver ~= "" then
+			addonVersion = ver
+		end
+	end
+
+	local clientVer, clientBuild, _, toc = "?", "?", "?", "?"
+	if GetBuildInfo then
+		local okB, v, b, _, t = pcall(GetBuildInfo)
+		if okB then
+			clientVer = ns.Safe(v, "?")
+			clientBuild = ns.Safe(b, "?")
+			toc = ns.Safe(t, "?")
+		end
+	end
+
+	local locale = "?"
+	if GetLocale then
+		local okL, loc = pcall(GetLocale)
+		if okL then locale = ns.Safe(loc, "?") end
+	end
+
+	local level = "?"
+	if UnitLevel then
+		local okLvl, lvl = pcall(UnitLevel, "player")
+		if okLvl then level = ns.Safe(lvl, "?") end
+	end
+
+	local classFile = (ns.SafeUnitClass and ns.SafeUnitClass("player")) or "?"
+	local inCombat = (InCombatLockdown and ns.SafeBool(InCombatLockdown) == true) and true or false
+	local aurasSecret = (ns.AreAurasSecret and ns.AreAurasSecret()) and true or false
+
+	local hasUW = engine and engine.hasUnsealedWrath and true or false
+	local bracket = (engine and engine.GetBracket and ns.Safe(engine:GetBracket(), "?")) or "?"
+	local weaponSpeed = (engine and ns.Safe(engine.weaponSpeed, "?")) or "?"
+	local activeSeal = (tracker and tracker.GetActiveSeal and ns.Safe(tracker:GetActiveSeal(), "none")) or "none"
+	local echoes = (tracker and tracker.GetEchoes and ns.Safe(tracker:GetEchoes(), "0")) or "0"
+
+	local lines = {
+		"**RetPulse Bug Report**",
+		string.format("- Version: %s | Client: %s (%s, TOC %s) | Locale: %s",
+			tostring(addonVersion), tostring(clientVer), tostring(clientBuild), tostring(toc), tostring(locale)),
+		string.format("- Character: Lvl %s %s | Combat: %s | AurasSecret: %s",
+			tostring(level), tostring(classFile), tostring(inCombat), tostring(aurasSecret)),
+		string.format("- Weapon: speed=%s bracket=%s | UnsealedWrath=%s | Seal=%s | Echoes=%s",
+			tostring(weaponSpeed), tostring(bracket), tostring(hasUW), tostring(activeSeal), tostring(echoes)),
+		string.format("- Settings: vis=%s nameplate=%s npBars=%s pvp=%s autoAoe=%s(%s) clickCast=%s wheel=%s(%s) build=%s",
+			tostring(db.visibility or "combat"),
+			tostring(db.nameplateMode == true),
+			tostring(db.nameplateBars ~= false),
+			tostring(db.pvpEnabled ~= false),
+			tostring(db.autoAoe ~= false),
+			tostring(db.autoAoeThreshold or 2),
+			tostring(db.clickToCast ~= false),
+			tostring(db.ccWheelEnabled ~= false),
+			tostring(db.ccWheelMode or "focus"),
+			tostring(db.talentBuild or "dps")),
+		string.format("- LastError: %s", tostring(db.lastError or "none")),
+	}
+	return table.concat(lines, "\n")
+end
+
+function ns:OpenFeedback(focusMode)
+	if not (ns.PulseUI and ns.PulseUI.ShowFeedbackDialog) then
+		ns:Print("CurseForge:", ns.CURSEFORGE_URL)
+		ns:Print("GitHub Issues:", ns.GITHUB_ISSUES_URL)
+		return
+	end
+	return ns.PulseUI.ShowFeedbackDialog({
+		addonTitle = "RetPulse",
+		frameName = "RetPulseFeedbackDialog",
+		focus = focusMode or "feedback",
+		links = {
+			{
+				label = "CurseForge Comments",
+				desc = "Questions, quick feedback, and general comments.",
+				url = ns.CURSEFORGE_URL,
+			},
+			{
+				label = "GitHub Issues",
+				desc = "Bug reports & feature requests (paste the snapshot below).",
+				url = ns.GITHUB_ISSUES_URL,
+			},
+		},
+		buildSnapshot = function()
+			return ns:BuildBugReportSnapshot()
+		end,
+	})
 end
 
 SLASH_RETPULSE1 = "/retpulse"

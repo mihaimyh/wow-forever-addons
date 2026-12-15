@@ -1,0 +1,39 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in one of the WoW Forever addons
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: addon
+    attributes:
+      label: Addon
+      options:
+        - RetPulse
+        - GoldPulse
+        - ThankPulse
+        - ChatCopy
+        - LevelPulse
+        - RoguePulse
+    validations:
+      required: true
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly (e.g. wrong spell suggested, UI overlap, Lua error).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Target a mob / open Settings
+        2. Cast ...
+        3. See ...
+  - type: textarea
+    id: snapshot
+    attributes:
+      label: Diagnostic Snapshot (run `/rp bug` in-game and paste here)
+      description: In RetPulse, type `/rp bug` (or click "Open Feedback / Bug Report" in Settings) and paste the copied snapshot below.
+      render: markdown

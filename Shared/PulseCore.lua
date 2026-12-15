@@ -318,6 +318,9 @@ function ns:RecordError(where, err)
 	if ns.db then
 		ns.db.lastError = tostring(where) .. ": " .. tostring(err) .. " @ " .. tostring(date("%H:%M:%S"))
 	end
+	if type(ns._onErrorRecorded) == "function" then
+		pcall(ns._onErrorRecorded, where, err)
+	end
 end
 
 -------------------------------------------------------------------------------

@@ -242,6 +242,19 @@ function Config:OnInitialize()
 			end, "Re-open the 4-step initial setup wizard (HUD, CC Wheel keybind, Build & Reminders).")
 		end
 
+		AddSection(layout, "Feedback & Support")
+
+		if ns.PulseUI and ns.PulseUI.AddActionButton then
+			ns.PulseUI.AddActionButton(layout, "Feedback & Bug Report", "Open Feedback / Bug Report", function()
+				if SettingsPanel and SettingsPanel.IsShown and SettingsPanel:IsShown() and SettingsPanel.Hide then
+					pcall(SettingsPanel.Hide, SettingsPanel)
+				end
+				if ns.OpenFeedback then
+					ns:OpenFeedback("bug")
+				end
+			end, "Copy CurseForge / GitHub Issues links or a ready-to-paste diagnostic bug report (same as '/rp feedback' or '/rp bug').")
+		end
+
 		-----------------------------------------------------------------------
 		-- Subcategory 1: Rotation & Mana
 		-----------------------------------------------------------------------

@@ -1,0 +1,30 @@
+name: Feature Request
+description: Suggest an improvement or new option
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: addon
+    attributes:
+      label: Addon
+      options:
+        - RetPulse
+        - GoldPulse
+        - ThankPulse
+        - ChatCopy
+        - LevelPulse
+        - RoguePulse
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to see?
+      description: Describe the feature, setting, or behavior you want added.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Why would this help?
+      description: Explain your use case or how you play.

@@ -246,7 +246,7 @@ ns.PulseWizard.Attach(SetupWizard, {
 				},
 				{
 					type = "note",
-					text = "All changes apply immediately without a /reload.\nCommands: /rp (Settings)  |  /rp setup (Re-run wizard)  |  /rp wheel (Wheel status)",
+					text = "All changes apply immediately without a /reload.\nCommands: /rp (Settings)  |  /rp setup (Wizard)  |  /rp feedback  |  /rp bug",
 				},
 			},
 		},

@@ -221,6 +221,18 @@ local function CreateEnv(opts)
 		function f:Enable() self._enabled = true end
 		function f:Disable() self._enabled = false end
 		function f:IsEnabled() return self._enabled ~= false end
+		function f:HighlightText() self._highlighted = true end
+		function f:SetFocus() self._focused = true end
+		function f:ClearFocus() self._focused = false end
+		function f:SetAutoFocus() end
+		function f:SetMultiLine() end
+		function f:SetFontObject() end
+		function f:SetTextInsets() end
+		function f:SetCursorPosition() end
+		function f:SetScrollChild(ch) self._scrollChild = ch end
+		function f:SetVerticalScroll(v) self._vScroll = v end
+		function f:GetVerticalScroll() return self._vScroll or 0 end
+		function f:GetVerticalScrollRange() return 100 end
 		function f:Hide()
 			local wasShown = self._shown
 			self._shown = false
@@ -8097,6 +8109,57 @@ Test("131. HUD visibility 'never' (Nameplate-only), tail-combat flash fix, disab
 	wiz:GoToPage(4)
 	local sumRows = wiz.pageFrames[4]._children[1]._children
 	AssertEq(sumRows[2].vFs:GetText(), "Never (Nameplate / FX only)", "Summary reflects Never (Nameplate / FX only)")
+end)
+
+Test("132. Feedback & Bug Report dialog: CurseForge + GitHub links, secret-safe snapshot, /rp feedback & /rp bug, and 1x error hint", function()
+	local prints = {}
+	local c = CreateEnv({
+		inCombat = true,
+		weaponSpeed = 3.3,
+		weaponSpeedSecret = true,
+		knownSpells = { ["Judgement"] = 20271, ["Seal of Command"] = 20375 },
+	})
+	c.env.C_AddOns = { GetAddOnMetadata = function() return "2.7.4" end }
+	c.env.GetBuildInfo = function() return "1.60.1", "70938", "Dec 2026", 16001 end
+	c.env.GetLocale = function() return "enUS" end
+	c.env.UnitLevel = function() return c.MakeSecret(60) end
+	c.ns._onPrintLine = function(line) prints[#prints + 1] = line end
+
+	c.ns.db.visibility = "never"
+	c.ns.db.nameplateMode = true
+
+	-- RecordError fires the /rp bug hint once per session
+	c.ns:RecordError("UI:Refresh", "test error")
+	c.ns:RecordError("UI:Refresh", "second error")
+	local hintCount = 0
+	for _, line in ipairs(prints) do
+		if line:find("/rp bug", 1, true) then hintCount = hintCount + 1 end
+	end
+	AssertEq(hintCount, 1, "RecordError prints /rp bug hint exactly once per session")
+
+	-- Snapshot stays secret-safe even with secret UnitAttackSpeed & UnitLevel
+	local snap = c.ns:BuildBugReportSnapshot()
+	Assert(snap:find("RetPulse Bug Report", 1, true) ~= nil, "Snapshot header present")
+	Assert(snap:find("Version: 2.7.4", 1, true) ~= nil, "Snapshot includes addon version")
+	Assert(snap:find("Locale: enUS", 1, true) ~= nil, "Snapshot includes locale")
+	Assert(snap:find("vis=never nameplate=true", 1, true) ~= nil, "Snapshot includes visibility and nameplate settings")
+	Assert(snap:find("UI:Refresh: second error", 1, true) ~= nil, "Snapshot includes latest recorded error")
+
+	-- /rp feedback opens dialog focusing the first link (CurseForge)
+	c.ns:HandleSlash("feedback")
+	local dlg = c.ns.PulseUI._feedbackFrames["RetPulseFeedbackDialog"]
+	Assert(dlg ~= nil and dlg:IsShown(), "/rp feedback opens RetPulseFeedbackDialog")
+	AssertEq(dlg._linkBoxes[1].editBox:GetText(), c.ns.CURSEFORGE_URL, "CurseForge Comments URL shown")
+	AssertEq(dlg._linkBoxes[2].editBox:GetText(), c.ns.GITHUB_ISSUES_URL, "GitHub Issues URL shown")
+	AssertEq(dlg._linkBoxes[1].editBox._focused, true, "/rp feedback focuses CurseForge link box")
+
+	-- /rp bug focuses & highlights the Diagnostic Snapshot box
+	dlg:Hide()
+	c.ns:HandleSlash("bug")
+	AssertEq(dlg:IsShown(), true, "/rp bug reopens dialog")
+	AssertEq(dlg._snapshotBox._focused, true, "/rp bug focuses diagnostic snapshot box")
+	AssertEq(dlg._snapshotBox._highlighted, true, "/rp bug highlights diagnostic snapshot box")
+	AssertEq(dlg._snapshotBox:GetText(), snap, "Dialog displays live snapshot")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))

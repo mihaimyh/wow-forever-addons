@@ -104,6 +104,21 @@ local function CreateEnv(opts)
 			function f:SetPropagateKeyboardInput() end
 			function f:Enable() end
 			function f:Disable() end
+			function f:SetText(t) self._text = t end
+			function f:GetText() return self._text or "" end
+			function f:HighlightText() self._highlighted = true end
+			function f:SetFocus() self._focused = true end
+			function f:ClearFocus() self._focused = false end
+			function f:SetAutoFocus() end
+			function f:SetMultiLine() end
+			function f:SetFontObject() end
+			function f:SetTextInsets() end
+			function f:SetCursorPosition() end
+			function f:SetScrollChild(ch) self._scrollChild = ch end
+			function f:SetVerticalScroll(v) self._vScroll = v end
+			function f:GetVerticalScroll() return self._vScroll or 0 end
+			function f:GetVerticalScrollRange() return 100 end
+			function f:EnableMouseWheel(v) self._mouseWheel = v and true or false end
 			function f:SetAlpha(a) self._alpha = a end
 			function f:Show() self._shown = true end
 			function f:Hide()
@@ -587,6 +602,58 @@ Test("8. PulseWheel.ParseMouseBinding: parses mouse buttons/modifiers and protec
 	AssertEq(pw.ParseMouseBinding("MOUSEWHEELUP"), nil, "Mouse wheel returns nil")
 	AssertEq(pw.ParseMouseBinding(""), nil, "Empty string returns nil")
 	AssertEq(pw.ParseMouseBinding(nil), nil, "nil returns nil")
+end)
+
+Test("9. PulseUI.ShowFeedbackDialog & ns:RecordError hook: copyable links, snapshot refresh, and error callback", function()
+	local c = CreateEnv()
+	c.ns.db = {}
+	local errCalled = 0
+	local lastWhere, lastErr
+	c.ns._onErrorRecorded = function(where, err)
+		errCalled = errCalled + 1
+		lastWhere, lastErr = where, err
+	end
+	c.ns:RecordError("UI:Refresh", "boom")
+	AssertEq(errCalled, 1, "_onErrorRecorded fires on RecordError")
+	AssertEq(lastWhere, "UI:Refresh", "where forwarded to _onErrorRecorded")
+	AssertEq(lastErr, "boom", "err forwarded to _onErrorRecorded")
+
+	local snapCount = 0
+	local dlg = c.ns.PulseUI.ShowFeedbackDialog({
+		addonTitle = "TestPulse",
+		frameName = "TestPulseFeedbackDialog",
+		focus = "bug",
+		links = {
+			{ label = "CurseForge", desc = "Comments", url = "https://www.curseforge.com/wow/addons/test" },
+			{ label = "GitHub Issues", desc = "Bugs", url = "https://github.com/example/issues" },
+		},
+		buildSnapshot = function()
+			snapCount = snapCount + 1
+			return "Snapshot #" .. snapCount
+		end,
+	})
+
+	AssertEq(dlg:IsShown(), true, "Feedback dialog is shown")
+	AssertEq(#dlg._linkBoxes, 2, "Two link boxes rendered")
+	AssertEq(dlg._linkBoxes[1].editBox:GetText(), "https://www.curseforge.com/wow/addons/test", "CurseForge URL populated")
+	AssertEq(dlg._linkBoxes[2].editBox:GetText(), "https://github.com/example/issues", "GitHub URL populated")
+	AssertEq(dlg._snapshotBox:GetText(), "Snapshot #1", "Snapshot populated on open")
+	AssertEq(dlg._snapshotBox._focused, true, "focus='bug' focuses snapshot box")
+	AssertEq(dlg._snapshotBox._highlighted, true, "focus='bug' highlights snapshot box")
+
+	-- User edit on read-only URL box reverts back to canonical URL
+	local urlBox = dlg._linkBoxes[1].editBox
+	urlBox:SetText("tampered")
+	urlBox:GetScript("OnTextChanged")(urlBox, true)
+	AssertEq(urlBox:GetText(), "https://www.curseforge.com/wow/addons/test", "Read-only URL box reverts user edits")
+
+	-- Refresh button updates snapshot
+	dlg._refreshBtn:GetScript("OnClick")(dlg._refreshBtn)
+	AssertEq(dlg._snapshotBox:GetText(), "Snapshot #2", "Refresh updates snapshot text")
+
+	-- Escape hides dialog
+	dlg._snapshotBox:GetScript("OnEscapePressed")(dlg._snapshotBox)
+	AssertEq(dlg:IsShown(), false, "Escape hides feedback dialog")
 end)
 
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
