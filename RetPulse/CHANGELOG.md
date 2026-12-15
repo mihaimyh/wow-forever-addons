@@ -2,6 +2,14 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.8.1] - 2026-12-15
+
+### Added
+- **Unsealed Wrath PvP Echo burst (`PriorityQueue.lua`, `Config.lua`, `Core.lua`)**: added `pvpEchoTwist` (Settings → PvP → *Unsealed Wrath Echo burst (SoC -> SoR)*, enabled by default) to detonate 3× `Echo of Command` (or 2+ expiring stacks with ≤ 4s remaining) with 1× `Seal of Righteousness` in melee while protecting `STUN COMBO!` / `JUDGE STUN!` and keeping `Seal of Fury` strictly blocked in PvP.
+
+### Fixed
+- **PvP seal recovery & priority polish (`PriorityQueue.lua`)**: automatically returns to `Seal of Command` after a `Seal of Righteousness` detonation swing or after `Seal of Justice` (`STOP RUNNER`) when back in melee; `GetEchoTarget()` always returns `3` in PvP (fixing `X/2` pips on medium weapons); `Holy Strike` outranks Auto-AoE `Consecration` in PvP (while `UNSTEALTH!` remains top priority); `FINISH!` (`Hammer of Wrath`) uses `howWindowOpen` in melee.
+
 ## [2.8.0] - 2026-12-15
 
 ### Added
