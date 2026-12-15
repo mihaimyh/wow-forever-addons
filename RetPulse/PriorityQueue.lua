@@ -380,6 +380,16 @@ function PriorityQueue:GetSealPair()
 end
 
 function PriorityQueue:GetEchoTarget()
+	local db = ns.db
+	if not db or db.pvpEnabled ~= false then
+		local pvp = ns:GetModule("PvPEngine")
+		local tracker = ns:GetModule("CombatTracker")
+		local isPvp = (pvp and pvp.IsPvpTarget and pvp:IsPvpTarget())
+			or (tracker and tracker.IsPvpTarget and tracker:IsPvpTarget())
+		if isPvp then
+			return 3
+		end
+	end
 	local _, primaryStacks = self:GetSealPair()
 	return primaryStacks or 3
 end
@@ -423,11 +433,19 @@ function PriorityQueue:Evaluate()
 
 	-- Strict PvP seal firewall: force Seal of Command against enemy players and
 	-- prevent PvE Unsealed Wrath twists (like Seal of Fury) from leaking into PvP.
+	-- When Unsealed Wrath is active, detonate 3x Echo of Command with 1x Seal of Righteousness.
+	local pvpEchoEnabled = pvpActive and hasUnsealedWrath and (db.pvpEchoTwist ~= false)
 	if pvpActive then
 		if IsKnown(ns.SPELLS.SEAL_COMMAND) then
 			primaryName = ns.SPELLS.SEAL_COMMAND
 		end
-		secondaryName = nil
+		primaryStacks = 3
+		secondaryStacks = 1
+		if pvpEchoEnabled and primaryName == ns.SPELLS.SEAL_COMMAND and tracker:IsSealAvailable(ns.SPELLS.SEAL_RIGHT) then
+			secondaryName = ns.SPELLS.SEAL_RIGHT
+		else
+			secondaryName = nil
+		end
 	end
 
 	local hasTarget = UnitExists("target") and UnitCanAttack("player", "target")
@@ -452,7 +470,29 @@ function PriorityQueue:Evaluate()
 	local inMelee = hasTarget and tracker and tracker.IsInSwingRange and tracker:IsInSwingRange() or false
 	local targetImmune = pvpActive and pvp and pvp.IsTargetImmune and pvp:IsTargetImmune() or false
 
-	-- PvE Unsealed Wrath seal-swap state (per Ebon Hold / Icy Veins / Maxroll):
+	local pvpCtx = {
+		gcdReady = gcdReady,
+		activeSeal = activeSeal,
+		targetImmune = targetImmune,
+		pq = self,
+		IsUsable = IsUsable,
+		InRange = InRange,
+	}
+	local pvpStunComboReady = pvpActive and hasTarget and (not targetImmune)
+		and activeSeal == ns.SPELLS.SEAL_COMMAND
+		and (not pvp or not pvp.CanRecommendStunCombo or pvp:CanRecommendStunCombo(pvpCtx))
+		and IsKnown(ns.SPELLS.HAMMER_OF_JUSTICE) and IsUsable(ns.SPELLS.HAMMER_OF_JUSTICE)
+		and self:IsReady(ns.SPELLS.HAMMER_OF_JUSTICE) and InRange(ns.SPELLS.HAMMER_OF_JUSTICE)
+		and IsKnown(ns.SPELLS.JUDGEMENT) and IsUsable(ns.SPELLS.JUDGEMENT)
+		and self:IsReady(ns.SPELLS.JUDGEMENT)
+	local pvpJudgeStunReady = pvpActive and hasTarget and (not targetImmune)
+		and (db.pvpStunCombo ~= false)
+		and pvp and pvp.IsTargetStunnedByUs and pvp:IsTargetStunnedByUs()
+		and activeSeal == ns.SPELLS.SEAL_COMMAND
+		and IsUsable(ns.SPELLS.JUDGEMENT) and self:IsReady(ns.SPELLS.JUDGEMENT) and InRange(ns.SPELLS.JUDGEMENT)
+	local pvpBlockTwist = pvpActive and (targetImmune or (not inMelee) or pvpStunComboReady or pvpJudgeStunReady)
+
+	-- PvE & PvP Unsealed Wrath seal-swap state:
 	-- Rotational damage spells fire before seal swaps, EXCEPT when the next white
 	-- swing is imminent (spending another 1.5s GCD would miss the swing and waste
 	-- echo storage/detonation). Also returns cleanly from secondary -> primary
@@ -462,11 +502,29 @@ function PriorityQueue:Evaluate()
 	local echoesMatchPrimary = (echoSeal == nil) or (echoSeal == primaryName)
 	local targetPrimaryStacks = primaryStacks or 3
 	local targetSecondarySwings = secondaryStacks or 1
-	local wantTwistToSecondary = (not pvpActive) and hasUnsealedWrath and (secondaryName ~= nil)
-		and (activeSeal == primaryName) and echoesMatchPrimary and (echoes >= targetPrimaryStacks)
-	local wantReturnToPrimary = (not pvpActive) and hasUnsealedWrath and (primaryName ~= nil) and (secondaryName ~= nil)
-		and (activeSeal == secondaryName)
-		and (swingsWithSeal >= targetSecondarySwings or (echoes == 0 and not hasPendingSwing))
+	local echoRem = tracker and tracker.GetEchoRemaining and tracker:GetEchoRemaining() or nil
+	local pvpEchoExpiring = pvpEchoEnabled and (echoes >= 2) and (echoRem ~= nil) and (echoRem > 0) and (echoRem <= 4.0)
+
+	local wantTwistToSecondary
+	local wantReturnToPrimary
+	if pvpActive then
+		wantTwistToSecondary = pvpEchoEnabled and (secondaryName ~= nil) and (not pvpBlockTwist)
+			and (activeSeal == primaryName) and echoesMatchPrimary
+			and (echoes >= targetPrimaryStacks or pvpEchoExpiring)
+		wantReturnToPrimary = (primaryName ~= nil) and (activeSeal ~= nil) and (activeSeal ~= primaryName) and (not targetImmune)
+			and (
+				(activeSeal == ns.SPELLS.SEAL_FURY)
+				or (activeSeal == ns.SPELLS.SEAL_RIGHT and (swingsWithSeal >= targetSecondarySwings or (echoes == 0 and not hasPendingSwing) or echoSeal == ns.SPELLS.SEAL_RIGHT))
+				or (activeSeal == ns.SPELLS.SEAL_JUSTICE and inMelee)
+				or (activeSeal ~= ns.SPELLS.SEAL_RIGHT and activeSeal ~= ns.SPELLS.SEAL_JUSTICE and activeSeal ~= ns.SPELLS.SEAL_CRUSADER)
+			)
+	else
+		wantTwistToSecondary = hasUnsealedWrath and (secondaryName ~= nil)
+			and (activeSeal == primaryName) and echoesMatchPrimary and (echoes >= targetPrimaryStacks)
+		wantReturnToPrimary = hasUnsealedWrath and (primaryName ~= nil) and (secondaryName ~= nil)
+			and (activeSeal == secondaryName)
+			and (swingsWithSeal >= targetSecondarySwings or (echoes == 0 and not hasPendingSwing))
+	end
 	local pendingTwistSeal = (wantTwistToSecondary and secondaryName) or (wantReturnToPrimary and primaryName) or nil
 	local swingRem = tracker and tracker.GetSwingRemaining and tracker:GetSwingRemaining() or nil
 	local twistImminent = (pendingTwistSeal ~= nil) and (swingRem == nil or swingRem <= (GCD + 0.25))
@@ -642,7 +700,7 @@ function PriorityQueue:Evaluate()
 
 		-- 1.1. PvP 30yd Execute Snipe & Post-HoJ Double-Damage Judgement.
 		if pvpActive and hasTarget and not targetImmune then
-			if (db.pvpExecuteSnipe ~= false) and gcdReady and (not inMelee or swingOpen)
+			if (db.pvpExecuteSnipe ~= false) and gcdReady and (not inMelee or howWindowOpen)
 				and IsKnown(ns.SPELLS.HAMMER_OF_WRATH) and IsUsable(ns.SPELLS.HAMMER_OF_WRATH)
 				and self:IsReady(ns.SPELLS.HAMMER_OF_WRATH) and InRange(ns.SPELLS.HAMMER_OF_WRATH) then
 				Add(ns.SPELLS.HAMMER_OF_WRATH, true, { isPvp = true, pvpLabel = "FINISH!" })
@@ -735,15 +793,6 @@ function PriorityQueue:Evaluate()
 			end
 		end
 
-		local pvpCtx = {
-			gcdReady = gcdReady,
-			activeSeal = activeSeal,
-			targetImmune = targetImmune,
-			pq = self,
-			IsUsable = IsUsable,
-			InRange = InRange,
-		}
-
 		-- 1.9. PvP Stun Burst Combo: Hammer of Justice -> Judgement of Command (double damage).
 		if pvpActive and hasTarget and gcdReady and activeSeal == ns.SPELLS.SEAL_COMMAND
 			and (not pvp or not pvp.CanRecommendStunCombo or pvp:CanRecommendStunCombo(pvpCtx))
@@ -774,20 +823,30 @@ function PriorityQueue:Evaluate()
 			Add(ns.SPELLS.HAMMER_OF_WRATH, true)
 		end
 
-		-- 4. AoE priority when manual AoE is on OR Auto-AoE detects enough hostile
-		--    mobs in melee range via nameplates.
-		if aoeActive and gcdReady and IsUsable(ns.SPELLS.CONSECRATION) and self:IsReady(ns.SPELLS.CONSECRATION) then
-			Add(ns.SPELLS.CONSECRATION, false)
+		-- 4/5. AoE (Consecration / Holy Wrath) vs Holy Strike:
+		--      In PvP, single-target burst (Holy Strike) outranks Auto-AoE Consecration
+		--      (stealth catch UNSTEALTH! is handled separately at priority -2).
+		local function AddAoeSpells()
+			if aoeActive and gcdReady and IsUsable(ns.SPELLS.CONSECRATION) and self:IsReady(ns.SPELLS.CONSECRATION) then
+				Add(ns.SPELLS.CONSECRATION, false)
+			end
+			if aoeActive and hasTarget and exorcismTarget and gcdReady and IsUsable(ns.SPELLS.HOLY_WRATH) and self:IsReady(ns.SPELLS.HOLY_WRATH) then
+				Add(ns.SPELLS.HOLY_WRATH, false)
+			end
 		end
-		if aoeActive and hasTarget and exorcismTarget and gcdReady and IsUsable(ns.SPELLS.HOLY_WRATH) and self:IsReady(ns.SPELLS.HOLY_WRATH) then
-			Add(ns.SPELLS.HOLY_WRATH, false)
+		local function AddHolyStrike()
+			local allowHolyStrike = (not pvpActive) or (db.pvpExecuteSnipe == false) or inMelee or InRange(ns.SPELLS.HOLY_STRIKE)
+			if hasTarget and (not targetImmune) and allowHolyStrike and gcdReady and IsUsable(ns.SPELLS.HOLY_STRIKE) and self:IsReady(ns.SPELLS.HOLY_STRIKE) then
+				Add(ns.SPELLS.HOLY_STRIKE, true)
+			end
 		end
 
-		-- 5. Holy Strike, core melee rotational ability (skip out-of-range Holy Strike
-		--    during PvP range-band checks so 10-20yd ranged spells can surface cleanly).
-		local allowHolyStrike = (not pvpActive) or (db.pvpExecuteSnipe == false) or inMelee or InRange(ns.SPELLS.HOLY_STRIKE)
-		if hasTarget and (not targetImmune) and allowHolyStrike and gcdReady and IsUsable(ns.SPELLS.HOLY_STRIKE) and self:IsReady(ns.SPELLS.HOLY_STRIKE) then
-			Add(ns.SPELLS.HOLY_STRIKE, true)
+		if pvpActive then
+			AddHolyStrike()
+			AddAoeSpells()
+		else
+			AddAoeSpells()
+			AddHolyStrike()
 		end
 
 		-- 6. Exorcism, only against Undead and Demons.

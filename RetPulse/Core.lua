@@ -434,6 +434,7 @@ local DEFAULTS = {
 	suggestBurst = true,     -- suggest Avenging Wrath / racials / on-use trinkets on worldboss
 	pvpEnabled = true,       -- PvP intelligence against hostile players / in Battlegrounds (zero effect on PvE)
 	pvpStunCombo = true,     -- HoJ -> Judgement of Command double-damage combo on players
+	pvpEchoTwist = true,     -- Unsealed Wrath Echo detonation in PvP (3x Command -> 1x Righteousness -> Command; never Fury)
 	pvpCcBreaker = true,     -- Will of the Forsaken on CC + Blessing of Freedom when slowed/rooted out of melee
 	pvpGapCloser = true,     -- Repentance at range to close gap or secondary interrupt on casting players
 	pvpAntiRunner = true,    -- Seal of Justice -> Judgement when a mobile enemy player escapes melee

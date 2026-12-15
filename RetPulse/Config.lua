@@ -352,6 +352,9 @@ function Config:OnInitialize()
 		self:AddCheckbox(pvpCat, "RetPulse_PvpStunCombo", "pvpStunCombo",
 			"Stun burst combo (HoJ -> Judgement)", "Holds Judgement during Seal GCD and prioritizes HoJ -> JUDGE STUN! for double damage on players (with DR & overlap protection).")
 
+		self:AddCheckbox(pvpCat, "RetPulse_PvpEchoTwist", "pvpEchoTwist",
+			"Unsealed Wrath Echo burst (SoC -> SoR)", "Detonates 3x Echo of Command (or 2+ expiring stacks) with 1x Seal of Righteousness in melee, then returns to Seal of Command. Never blocks Stun Combo and never uses Seal of Fury.")
+
 		self:AddCheckbox(pvpCat, "RetPulse_PvpAntiImmune", "pvpAntiImmune",
 			"Anti-immunity hold (Bubble / Ice Block)", "Freezes Burst, HoJ, and Judgement when your target shows IMMUNE! so cooldowns are never wasted.")
 

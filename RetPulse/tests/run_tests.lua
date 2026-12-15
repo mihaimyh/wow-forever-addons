@@ -8162,6 +8162,134 @@ Test("132. Feedback & Bug Report dialog: CurseForge + GitHub links, secret-safe 
 	AssertEq(dlg._snapshotBox:GetText(), snap, "Dialog displays live snapshot")
 end)
 
+Test("133. Level 42+ Unsealed Wrath PvP rotation: 3x Command -> 1x Righteousness -> Command, Stun Combo protection, runner return, and HS > Consecration", function()
+	local c = CreateEnv({
+		playerLevel = 42,
+		inCombat = true,
+		weaponSpeed = 3.00, -- Medium bracket in PvE (2x SoR), but PvP forces SoC 3/3
+		swingInRange = true,
+		knownSpells = {
+			["Unsealed Wrath"] = 1310735,
+			["Seal of Command"] = 20375,
+			["Seal of Righteousness"] = 20288,
+			["Seal of Justice"] = 20164,
+			["Seal of Fury"] = 1311656,
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+			["Hammer of Justice"] = 853,
+			["Consecration"] = 26573,
+		},
+		usableSpells = {
+			["Seal of Command"] = true,
+			["Seal of Righteousness"] = true,
+			["Seal of Justice"] = true,
+			["Seal of Fury"] = true,
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+			["Hammer of Justice"] = true,
+			["Consecration"] = true,
+		},
+		inRangeSpells = {
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+			["Hammer of Justice"] = true,
+		},
+	})
+	c.env.UnitIsPlayer = function(u) return u == "target" end
+
+	local tracker = c.ns:GetModule("CombatTracker")
+	local pq = c.ns:GetModule("PriorityQueue")
+	local engine = c.ns:GetModule("WeaponEngine")
+
+	-- 1. Medium weapon in PvP still targets 3 Echoes (not 2)
+	AssertEq(pq:GetEchoTarget(), 3, "PvP GetEchoTarget must always be 3 even on medium 3.0s weapon")
+
+	-- Cast Seal of Command and put HoJ, Judgement, Holy Strike on cooldown
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc1", 20375)
+	c.Advance(1.6)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hoj1", 853)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j1", 20271)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs1", 678)
+	c.Advance(1.6)
+
+	-- 2. At 3/3 Echo of Command in melee with HoJ/J/HS on CD -> twist to Seal of Righteousness
+	for _ = 1, 3 do
+		tracker:CountEcho("Seal of Command")
+	end
+	AssertEq(tracker:GetEchoes(), 3, "Built 3 Command echoes")
+	local cur = pq:Evaluate()
+	AssertEq(cur, "Seal of Righteousness", "3/3 Echo of Command detonates with Seal of Righteousness in PvP")
+	AssertEq(pq.currentIsTwist, true, "PvP Echo detonation sets currentIsTwist=true (SWAP NOW)")
+
+	-- Even on a fast 2.30s weapon in PvP, secondary seal is Righteousness (NEVER Seal of Fury)
+	engine.weaponSpeed = 2.30
+	cur = pq:Evaluate()
+	AssertEq(cur, "Seal of Righteousness", "Fast weapon in PvP detonates with Seal of Righteousness, never Seal of Fury")
+	engine.weaponSpeed = 3.00
+
+	-- 3. At 2/3 Echo of Command with <= 4s remaining -> detonate before expiry
+	tracker.echoes = 2
+	tracker.lastEchoAt = c.env.GetTime() - 12.0 -- 3.0s remaining out of 15s
+	AssertEq(pq:Evaluate(), "Seal of Righteousness", "2+ Echo of Command with <=4s left detonates before expiring")
+
+	-- 4. Stun Combo protection: when HoJ + Judgement are ready, NEVER twist ahead of STUN COMBO!
+	c.Advance(61.0) -- HoJ, Judgement, Holy Strike all ready again (and 30s Seal expired -> recast SoC)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc_refresh", 20375)
+	c.Advance(1.6)
+	tracker.echoes = 3
+	tracker.lastSealAtSwing = "Seal of Command"
+	tracker.lastEchoAt = c.env.GetTime()
+	AssertEq(pq:Evaluate(), "Hammer of Justice", "HoJ + Judgement ready blocks SoR twist and recommends STUN COMBO!")
+	AssertEq(pq.currentPvpLabel, "STUN COMBO!", "Label must be STUN COMBO!")
+
+	-- Right after HoJ lands -> JUDGE STUN! (do not twist out of Command while target is stunned!)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hoj2", 853)
+	c.Advance(1.6)
+	AssertEq(pq:Evaluate(), "Judgement", "After HoJ, JUDGE STUN! takes priority over Echo twist")
+	AssertEq(pq.currentPvpLabel, "JUDGE STUN!", "Label must be JUDGE STUN!")
+
+	-- 5. Detonate with Seal of Righteousness -> after 1 swing, returns to Seal of Command
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j2", 20271)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "hs2", 678)
+	c.Advance(1.6)
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sor1", 20288)
+	c.Advance(1.6)
+	c.Fire("PLAYER_SWING", 3.0, 0)
+	c.Advance(0.30)
+	AssertEq(pq:Evaluate(), "Seal of Command", "After 1 detonation swing on Righteousness, returns to Seal of Command")
+
+	-- 6. STOP RUNNER Seal of Justice -> once back in melee, returns to Seal of Command
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "soj1", 20164)
+	c.Advance(1.6)
+	c.SetSwingInRange(true)
+	AssertEq(pq:Evaluate(), "Seal of Command", "Seal of Justice active in melee returns to Seal of Command")
+
+	-- 7. pvpEchoTwist = false disables PvP Seal of Righteousness detonation
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "sc2", 20375)
+	c.Advance(1.6)
+	tracker.echoes = 3
+	tracker.lastSealAtSwing = "Seal of Command"
+	tracker.lastEchoAt = c.env.GetTime()
+	c.ns.db.pvpEchoTwist = false
+	Assert(pq:Evaluate() ~= "Seal of Righteousness", "pvpEchoTwist=false disables PvP SoR detonation")
+	c.ns.db.pvpEchoTwist = true
+
+	-- 8. In PvP with 2+ melee players (Auto-AoE active), Holy Strike beats Consecration (while UNSTEALTH! still prioritizes Consecration)
+	tracker.echoes = 0
+	c.SetNameplates({
+		{ unit = "nameplate1", hostile = true, inCombat = true, inRange = true },
+		{ unit = "nameplate2", hostile = true, inCombat = true, inRange = true },
+	})
+	c.Advance(11.0) -- Holy Strike off CD; put Judgement on CD to compare Holy Strike vs Consecration
+	c.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "j3", 20271)
+	AssertEq(pq:Evaluate(), "Holy Strike", "PvP single-target Holy Strike outranks Auto-AoE Consecration")
+
+	local pvp = c.ns:GetModule("PvPEngine")
+	pvp.stealthVanishUntil = c.env.GetTime() + 2.0
+	AssertEq(pq:Evaluate(), "Consecration", "Stealth vanish UNSTEALTH! still prioritizes Consecration")
+	AssertEq(pq.currentPvpLabel, "UNSTEALTH!", "Label must be UNSTEALTH!")
+end)
+
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	os.exit(1)
