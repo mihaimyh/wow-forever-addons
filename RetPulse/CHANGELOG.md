@@ -2,6 +2,16 @@
 
 All notable changes to **RetPulse** for **World of Warcraft: Forever (Interface 16001)** are documented in this file.
 
+## [2.8.0] - 2026-12-15
+
+### Added
+- **`Never (Nameplate / FX only)` HUD visibility mode** (`UI.lua`, `Config.lua`, `Core.lua`, `SetupWizard.lua`): completely hides the classic square HUD box (including out-of-combat reminders and click-to-cast) while keeping enemy nameplate icons, Echo detonation FX, Portrait Rings, and CC Wheel active; also available via `/rp vis never` (`off`/`hide`) and Step 1 of the Setup Wizard.
+- **In-game Feedback & Bug Report dialog** (`Shared/PulseUI.lua`, `Core.lua`, `Config.lua`, `SetupWizard.lua`): copyable CurseForge Comments & GitHub Issues links plus a secret-safe Markdown Diagnostic Snapshot (`/rp feedback`, `/rp bug`, **Settings → Feedback & Support**), and a once-per-session chat hint if a runtime error is recorded.
+
+### Fixed
+- **Post-combat Nameplate HUD flash** (`UI.lua`): eliminated the ~1-second Classic HUD flash when a mob dies or the target clears right before `PLAYER_REGEN_ENABLED` in Nameplate Mode.
+- **Immediate Settings refresh & disabled cleanup** (`Config.lua`, `UI.lua`): changing **HUD visibility** in Settings now refreshes the HUD immediately out of combat, and disabling RetPulse (`enabled = false`) immediately hides the compact nameplate widget (`npFrame`) and disarms `clickBtn`.
+
 ## [2.7.4] - 2026-12-11
 
 ### Fixed
