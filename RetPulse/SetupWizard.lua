@@ -10,6 +10,7 @@ local SetupWizard = ns:NewModule("SetupWizard")
 local function VisibilityLabel(vis)
 	if vis == "always" then return "Always" end
 	if vis == "target" then return "When targeting an enemy" end
+	if vis == "never" then return "Never (Nameplate / FX only)" end
 	return "In combat only"
 end
 
@@ -57,8 +58,8 @@ ns.PulseWizard.Attach(SetupWizard, {
 				{
 					type = "cards",
 					label = "HUD Visibility",
-					columns = 3,
-					height = 56,
+					columns = 2,
+					height = 46,
 					get = function()
 						return (ns.db and ns.db.visibility) or "combat"
 					end,
@@ -72,6 +73,7 @@ ns.PulseWizard.Attach(SetupWizard, {
 						{ value = "combat", title = "In combat", desc = "Show only while fighting." },
 						{ value = "target", title = "On target", desc = "Combat or hostile target." },
 						{ value = "always", title = "Always", desc = "Softly faded out of combat." },
+						{ value = "never", title = "Never (Hide HUD)", desc = "Nameplate & FX only." },
 					},
 				},
 				{

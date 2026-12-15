@@ -7975,6 +7975,130 @@ Test("130. Unsealed Wrath: Parry Haste accepted, late solo misses roll back, sam
 	AssertEq(tracker:GetEchoes(), 3, "4th swing at 3/3 cap refreshes 15s echo duration")
 end)
 
+Test("131. HUD visibility 'never' (Nameplate-only), tail-combat flash fix, disabled npFrame cleanup, and SetupWizard", function()
+	local currentPlate = { IsForbidden = function() return false end, IsVisible = function() return true end, SetPoint = function() end }
+	local dead = false
+	local c = CreateEnv({
+		inCombat = false,
+		targetExists = true,
+		targetHostile = true,
+		knownSpells = {
+			["Judgement"] = 20271,
+			["Holy Strike"] = 678,
+			["Seal of Righteousness"] = 20288,
+			["Blessing of Kings"] = 20217,
+			["Retribution Aura"] = 7294,
+		},
+		usableSpells = {
+			["Judgement"] = true,
+			["Holy Strike"] = true,
+			["Seal of Righteousness"] = true,
+			["Blessing of Kings"] = true,
+			["Retribution Aura"] = true,
+		},
+	})
+	c.env.UnitIsDeadOrGhost = function() return dead end
+	c.env.UnitIsDead = function(u)
+		if u == "target" then return dead end
+		return false
+	end
+	c.env.C_NamePlate.GetNamePlateForUnit = function(unit)
+		if unit == "target" then return currentPlate end
+		return nil
+	end
+
+	local ui = c.ns:GetModule("UI")
+	local mouseEnabled = nil
+	ui.clickBtn.EnableMouse = function(_, v) mouseEnabled = v end
+
+	-- 1. Slash aliases for "never" + SyncVisibilityFields
+	c.ns:HandleSlash("vis off")
+	AssertEq(c.ns.db.visibility, "never", "/rp vis off maps to visibility='never'")
+	AssertEq(c.ns.db.combatOnly, false, "visibility='never' syncs combatOnly=false")
+	AssertEq(c.ns.db.showOutOfCombat, false, "visibility='never' syncs showOutOfCombat=false")
+
+	c.ns:HandleSlash("visibility always")
+	AssertEq(c.ns.db.visibility, "always", "/rp visibility always switches back")
+	c.ns:HandleSlash("visibility hide")
+	AssertEq(c.ns.db.visibility, "never", "/rp visibility hide maps to visibility='never'")
+	c.ns:HandleSlash("visibility never")
+	AssertEq(c.ns.db.visibility, "never", "/rp visibility never sets visibility='never'")
+
+	-- 2. HUD box stays hidden in all conditions when visibility='never' (even with missing buff reminders or /rp unlock)
+	c.ns.db.nameplateMode = false
+	ui:Refresh()
+	AssertEq(ui.frame:IsShown(), false, "Classic HUD stays hidden out of combat with missing buff/aura reminders when visibility='never'")
+	AssertEq(mouseEnabled, false, "clickBtn stays click-through when HUD is hidden")
+
+	c.SetCombat(true)
+	AssertEq(ui.frame:IsShown(), false, "Classic HUD stays hidden in combat when visibility='never'")
+	c.ns:HandleSlash("unlock")
+	AssertEq(ui.frame:IsShown(), false, "Classic HUD stays hidden even on /rp unlock when visibility='never'")
+	c.ns:HandleSlash("lock")
+
+	-- 3. Nameplate-only mode: npFrame shows even when out-of-combat missing Blessing/Aura reminder exists,
+	--    and hides cleanly without flashing Classic HUD when target dies or nameplate disappears.
+	c.SetCombat(false)
+	c.ns.db.nameplateMode = true
+	ui:Refresh()
+	AssertEq(ui.npFrame:IsShown(), true, "Nameplate widget shows on live hostile target even with OOC reminders when visibility='never'")
+	AssertEq(ui.frame:IsShown(), false, "Classic HUD remains hidden while nameplate widget is active")
+
+	dead = true
+	ui:Refresh()
+	AssertEq(ui.npFrame:IsShown(), false, "Nameplate widget hides when target is dead")
+	AssertEq(ui.frame:IsShown(), false, "Classic HUD stays hidden on dead target in visibility='never'")
+	AssertEq(mouseEnabled, false, "clickBtn remains disabled on dead target in visibility='never'")
+
+	dead = false
+	currentPlate = nil
+	c.SetCombat(true)
+	AssertEq(ui.npFrame:IsShown(), false, "Nameplate widget hides when no nameplate is visible")
+	AssertEq(ui.frame:IsShown(), false, "Classic HUD never flashes as fallback in combat when visibility='never'")
+
+	-- 4. Nameplate + combat-only fallback mode: no 1s post-kill flash when target dies or clears in tail combat
+	c.ns:HandleSlash("visibility combat")
+	currentPlate = { IsForbidden = function() return false end, IsVisible = function() return true end, SetPoint = function() end }
+	ui:Refresh()
+	AssertEq(ui.npFrame:IsShown(), true, "Nameplate widget active in combat mode")
+
+	-- Mob dies before PLAYER_REGEN_ENABLED -> nameplate vanishes while inCombat is still true
+	dead = true
+	currentPlate = nil
+	ui:Refresh()
+	AssertEq(ui.npFrame:IsShown(), false, "Nameplate hides when mob dies")
+	AssertEq(ui.frame:IsShown(), false, "Classic HUD does not flash for 1s after mob dies in Nameplate + combat mode")
+
+	-- Target cleared before PLAYER_REGEN_ENABLED -> still no flash
+	dead = false
+	c.SetTargetExists(false)
+	c.Fire("PLAYER_TARGET_CHANGED")
+	AssertEq(ui.frame:IsShown(), false, "Classic HUD does not flash when target is cleared before combat ends")
+
+	-- 5. Disabling addon (db.enabled=false) hides npFrame as well as classic HUD
+	c.SetTargetExists(true)
+	currentPlate = { IsForbidden = function() return false end, IsVisible = function() return true end, SetPoint = function() end }
+	c.ns:HandleSlash("visibility never")
+	ui:Refresh()
+	AssertEq(ui.npFrame:IsShown(), true, "Nameplate widget shown before disabling addon")
+	c.ns.ToggleVisibility()
+	AssertEq(c.ns.db.enabled, false, "Addon disabled")
+	AssertEq(ui.npFrame:IsShown(), false, "Disabling addon immediately hides npFrame")
+	AssertEq(ui.frame:IsShown(), false, "Disabling addon keeps Classic HUD hidden")
+	c.ns.ToggleVisibility()
+
+	-- 6. SetupWizard Step 1 'Never (Hide HUD)' card & Step 4 summary
+	local wiz = c.ns:GetModule("SetupWizard")
+	c.ns:HandleSlash("setup")
+	local p1 = wiz.pageFrames[1]
+	-- Card order: [1]=Classic, [2]=Nameplate, [3]=In combat, [4]=On target, [5]=Always, [6]=Never (Hide HUD)
+	p1._children[6]:GetScript("OnClick")(p1._children[6])
+	AssertEq(c.ns.db.visibility, "never", "SetupWizard Step 1 Never card sets visibility='never'")
+	wiz:GoToPage(4)
+	local sumRows = wiz.pageFrames[4]._children[1]._children
+	AssertEq(sumRows[2].vFs:GetText(), "Never (Nameplate / FX only)", "Summary reflects Never (Nameplate / FX only)")
+end)
+
 print(string.format("\nResults: %d passed, %d failed", passed, failed))
 if failed > 0 then
 	os.exit(1)

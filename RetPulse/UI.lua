@@ -650,6 +650,7 @@ end
 
 function UI:ShouldBeVisible(db, inCombat, hasHostile, placing)
 	if not db or not db.enabled then return false end
+	if db.visibility == "never" then return false end
 	if placing then return true end
 
 	local vis = db.visibility
@@ -961,11 +962,19 @@ function UI:RefreshInner()
 	local db = ns.db
 	if not db or not db.enabled then
 		self:SetDesiredVisible(false, true)
+		if self.npFrame then
+			self.npFrame:Hide()
+			self.lastNpPlate = nil
+		end
+		self:UpdateClickCast(nil)
 		return
 	end
 
 	local inCombat = self.combatFlag == true or InCombatLockdown()
 	local hasHostile = UnitExists("target") and UnitCanAttack("player", "target") and true or false
+	local targetDead = (UnitIsDeadOrGhost and ns.SafeBool(UnitIsDeadOrGhost, "target") == true)
+		or (UnitIsDead and ns.SafeBool(UnitIsDead, "target") == true) or false
+	local hasLiveHostile = hasHostile and (not targetDead)
 
 	local tracker = ns:GetModule("CombatTracker")
 	local queue = ns:GetModule("PriorityQueue")
@@ -995,9 +1004,10 @@ function UI:RefreshInner()
 	end
 
 	local placing = (not db.locked) and GetTime() < (self.revealUntil or 0)
+	local hudDisabled = (db.visibility == "never")
 	local hasActionReminder = (dispelSpell ~= nil) or (missingBlessing ~= nil) or (missingAura ~= nil) or (missingGroupSpell ~= nil)
 	local hasReminder = hasActionReminder or (threatWarning ~= nil)
-	local targetPlate = (not hasActionReminder) and self:GetTargetNameplate(db, hasHostile) or nil
+	local targetPlate = ((not hasActionReminder) or hudDisabled) and self:GetTargetNameplate(db, hasLiveHostile) or nil
 	local useNameplate = (targetPlate ~= nil) and (self.npFrame ~= nil)
 
 	if useNameplate then
@@ -1020,10 +1030,18 @@ function UI:RefreshInner()
 			self.npFrame:Hide()
 			self.lastNpPlate = nil
 		end
-		local visible = self:ShouldBeVisible(db, inCombat, hasHostile, placing) or hasReminder
+		local skipNameplateTailFallback = (db.nameplateMode == true)
+			and (db.visibility == "combat")
+			and (not hasLiveHostile)
+			and (not placing)
+			and (not hasReminder)
+		local visible = (not hudDisabled)
+			and (not skipNameplateTailFallback)
+			and (self:ShouldBeVisible(db, inCombat, hasHostile, placing) or hasReminder)
+			or false
 		local desiredAlpha = (inCombat or placing or hasReminder) and 1.0 or IDLE_ALPHA
 
-		self:SetDesiredVisible(visible, placing, desiredAlpha)
+		self:SetDesiredVisible(visible, hudDisabled or placing, desiredAlpha)
 		if not visible then
 			self:UpdateClickCast(nil)
 			return

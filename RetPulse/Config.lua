@@ -69,23 +69,28 @@ function Config:OnInitialize()
 				container:Add("combat", "In combat only", "Show the HUD only while fighting.")
 				container:Add("target", "When targeting an enemy", "Show when you have an attackable target or are in combat.")
 				container:Add("always", "Always", "Keep the HUD visible at all times.")
+				container:Add("never", "Never (Nameplate / FX only)", "Never show the main HUD box. Keeps enemy nameplate icons, Echo FX, Portrait Rings, and CC Wheel active.")
 				return container:GetData()
 			end, "Choose when the RetPulse HUD appears on screen.")
 			visSetting:SetValueChangedCallback(function()
 				ns:SyncVisibilityFields()
+				local ui = ns:GetModule("UI")
+				if ui then ui:Refresh() end
 			end)
 		else
 			self:AddCheckbox(category, "RetPulse_CombatOnly", "combatOnly",
 				"Show only in combat", "Hide the HUD when not fighting.", function()
 					ns.db.visibility = ns.db.combatOnly and "combat" or "always"
 					ns:SyncVisibilityFields()
+					local ui = ns:GetModule("UI")
+					if ui then ui:Refresh() end
 				end)
 		end
 
 		AddSection(layout, "HUD & Visuals")
 
 		self:AddCheckbox(category, "RetPulse_NameplateMode", "nameplateMode",
-			"Attach to target nameplate", "Show compact spell + NEXT icons to the left of your target's nameplate; falls back to the classic HUD when no nameplate is visible.", function()
+			"Attach to target nameplate", "Show compact spell + NEXT icons to the left of your target's nameplate; falls back to the classic HUD when no nameplate is visible (set HUD visibility to Never for nameplate-only).", function()
 				local ui = ns:GetModule("UI")
 				if ui then ui:Refresh() end
 			end)

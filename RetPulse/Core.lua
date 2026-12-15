@@ -450,7 +450,7 @@ local DEFAULTS = {
 	learnedCooldowns = {},      -- persisted talented/set-reduced spell cooldowns
 	sound = true,         -- one click on SWAP NOW
 	alertSounds = true,   -- SOUNDKIT cues on FACE! / INTERRUPT / PROC!
-	visibility = "combat",       -- "combat" | "target" | "always"
+	visibility = "combat",       -- "combat" | "target" | "always" | "never"
 	showOutOfCombat = false,     -- legacy mirror of visibility
 	combatOnly = true,           -- legacy mirror of visibility
 	showKeybinds = true,         -- show action-bar keybind badges on icons
@@ -521,7 +521,7 @@ end
 function ns:SyncVisibilityFields()
 	if not ns.db then return end
 	local vis = ns.db.visibility
-	if vis ~= "combat" and vis ~= "target" and vis ~= "always" then
+	if vis ~= "combat" and vis ~= "target" and vis ~= "always" and vis ~= "never" then
 		if ns.db.combatOnly ~= false then
 			vis = "combat"
 		elseif ns.db.showOutOfCombat then
@@ -723,13 +723,16 @@ function ns:HandleSlash(msg)
 		return
 	elseif cmd == "visibility" or cmd == "vis" then
 		rest = (rest or ""):lower()
-		if rest == "combat" or rest == "target" or rest == "always" then
+		if rest == "off" or rest == "hide" or rest == "none" then
+			rest = "never"
+		end
+		if rest == "combat" or rest == "target" or rest == "always" or rest == "never" then
 			ns.db.visibility = rest
 			ns:SyncVisibilityFields()
 			ns:NotifySetting("visibility", rest)
 			ns:Print("visibility:", rest)
 		else
-			ns:Print("usage: /retpulse visibility combat | target | always")
+			ns:Print("usage: /retpulse visibility combat | target | always | never")
 		end
 		return
 	elseif cmd == "log" then
@@ -905,7 +908,7 @@ function ns:HandleSlash(msg)
 		return
 	end
 
-	ns:Print("commands: config | setup | lock | unlock | visibility combat|target|always | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | detonate | rings | wheel | sound | scale | reset | debug | buffdebug")
+	ns:Print("commands: config | setup | lock | unlock | visibility combat|target|always|never | keybinds | combat | trace on|off|dump | auto | aoe | twist | uw | brackets | log | effects | detonate | rings | wheel | sound | scale | reset | debug | buffdebug")
 end
 
 SLASH_RETPULSE1 = "/retpulse"
